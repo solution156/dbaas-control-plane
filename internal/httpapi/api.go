@@ -1,0 +1,157 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/solution156/dbaas-control-plane/internal/core"
+)
+
+type Repository interface {
+	Create(context.Context, core.Actor, string, string, core.CreateRequest) (core.Operation, error)
+	GetOperation(context.Context, core.Actor, string, string) (core.Operation, error)
+}
+type Authenticator interface {
+	Authenticate(context.Context, string) (core.Actor, error)
+}
+
+func New(db Repository, auth Authenticator, ping func(context.Context) error) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := ping(ctx); err != nil {
+			failure(w, 503, "not_ready")
+			return
+		}
+		w.WriteHeader(204)
+	})
+	handle := func(fn func(http.ResponseWriter, *http.Request, core.Actor)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			header := r.Header.Values("Authorization")
+			if len(header) != 1 {
+				unauthorized(w)
+				return
+			}
+			scheme, value, ok := strings.Cut(header[0], " ")
+			if !ok || !strings.EqualFold(scheme, "Bearer") || len(value) == 0 || len(value) > 12000 || strings.ContainsAny(value, " \t,") {
+				unauthorized(w)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+			defer cancel()
+			actor, err := auth.Authenticate(ctx, value)
+			if err != nil {
+				unauthorized(w)
+				return
+			}
+			fn(w, r.WithContext(ctx), actor)
+		}
+	}
+	mux.HandleFunc("POST /v1/projects/{project}/instances", handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" {
+			failure(w, 415, "unsupported_media_type")
+			return
+		}
+		keys := r.Header.Values("Idempotency-Key")
+		if len(keys) != 1 {
+			failure(w, 400, "invalid_request")
+			return
+		}
+		req, err := decodeCreate(http.MaxBytesReader(w, r.Body, 4096))
+		if err != nil {
+			failure(w, 400, "invalid_request")
+			return
+		}
+		project := r.PathValue("project")
+		op, err := db.Create(r.Context(), a, project, keys[0], req)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		w.Header().Set("Location", "/v1/projects/"+project+"/operations/"+op.ID)
+		reply(w, 202, op)
+	}))
+	mux.HandleFunc("GET /v1/projects/{project}/operations/{id}", handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+		op, err := db.GetOperation(r.Context(), a, r.PathValue("project"), r.PathValue("id"))
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		reply(w, 200, op)
+	}))
+	return mux
+}
+
+func decodeCreate(body io.Reader) (r core.CreateRequest, err error) {
+	dec := json.NewDecoder(body)
+	if tok, e := dec.Token(); e != nil || tok != json.Delim('{') {
+		return r, core.ErrInvalid
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		token, e := dec.Token()
+		key, ok := token.(string)
+		if e != nil || !ok || seen[key] {
+			return r, core.ErrInvalid
+		}
+		seen[key] = true
+		var value string
+		if e = dec.Decode(&value); e != nil || value == "" {
+			return r, core.ErrInvalid
+		}
+		switch key {
+		case "name":
+			r.Name = value
+		case "offering":
+			r.Offering = value
+		default:
+			return r, core.ErrInvalid
+		}
+	}
+	if tok, e := dec.Token(); e != nil || tok != json.Delim('}') || len(seen) != 2 {
+		return r, core.ErrInvalid
+	}
+	if _, e := dec.Token(); !errors.Is(e, io.EOF) {
+		return r, core.ErrInvalid
+	}
+	return r, nil
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="dbaas"`)
+	failure(w, 401, "unauthorized")
+}
+func storeError(w http.ResponseWriter, e error) {
+	switch {
+	case errors.Is(e, core.ErrInvalid):
+		failure(w, 400, "invalid_request")
+	case errors.Is(e, core.ErrNotFound):
+		failure(w, 404, "not_found")
+	case errors.Is(e, core.ErrConflict):
+		failure(w, 409, "conflict")
+	case errors.Is(e, core.ErrQuota):
+		failure(w, 409, "quota_exceeded")
+	case errors.Is(e, core.ErrOffering):
+		failure(w, 422, "offering_unavailable")
+	default:
+		failure(w, 503, "unavailable")
+	}
+}
+func failure(w http.ResponseWriter, status int, code string) {
+	reply(w, status, map[string]string{"code": code})
+}
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

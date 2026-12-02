@@ -1,0 +1,94 @@
+openapi: 3.1.0
+info:
+  title: DBaaS Control Plane
+  version: 0.1.0-alpha
+  description: Initial provisioning contract; successful operations indicate operator convergence, not SQL connectivity or ongoing health.
+security:
+  - accessToken: []
+paths:
+  /v1/projects/{project}/instances:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    post:
+      operationId: createInstance
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}
+          description: Reuse within the same project and actor to replay the same payload.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, offering]
+              properties:
+                name: {type: string, pattern: '^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'}
+                offering: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}@[1-9][0-9]{0,8}$'}
+      responses:
+        '202':
+          description: Accepted or previously accepted operation for this intent
+          headers:
+            Location:
+              schema: {type: string, format: uri-reference}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/projects/{project}/operations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: getOperation
+      responses:
+        '200':
+          description: Operation visible to a project member
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    accessToken: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    Project:
+      name: project
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Error:
+      description: Request rejected or service unavailable
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {type: string}
+  schemas:
+    Operation:
+      type: object
+      required: [id, instanceId, state, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        instanceId: {type: string, format: uuid}
+        state: {type: string, enum: [pending, provisioning, succeeded, blocked]}
+        createdAt: {type: string, format: date-time}
+        observedAt: {type: string, format: date-time}

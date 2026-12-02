@@ -1,0 +1,16 @@
+image: ""
+imagePullSecret: ""
+api:
+  replicas: 1
+  dbSecret: ""
+  tlsSecret: ""
+  issuer: ""
+  audience: ""
+  oidcCASecret: ""
+worker:
+  dbSecret: ""
+  clusterId: ""
+  namespaces: []
+resources:
+  requests: {cpu: 100m, memory: 64Mi}
+  limits: {cpu: "1", memory: 256Mi}

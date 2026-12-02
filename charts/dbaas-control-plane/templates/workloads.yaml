@@ -1,0 +1,154 @@
+{{- $image := required "set image to an approved digest-pinned image" .Values.image -}}
+{{- if not (regexMatch `^[a-z0-9][a-z0-9.:-]*/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$` $image) -}}
+{{- fail "image must be registry/repository@sha256:<64 lowercase hex>" -}}
+{{- end -}}
+{{- $workerNS := required "specify workload namespaces for this worker" .Values.worker.namespaces -}}
+{{- $cluster := required "worker.clusterId is required" .Values.worker.clusterId -}}
+{{- if not (regexMatch `^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$` $cluster) -}}
+{{- fail "worker.clusterId must be a lowercase UUID" -}}
+{{- end -}}
+{{- if eq (required "api.dbSecret required" .Values.api.dbSecret) (required "worker.dbSecret required" .Values.worker.dbSecret) -}}
+{{- fail "API and worker must use distinct DB Secrets" -}}
+{{- end -}}
+{{- $root := . -}}
+{{- $name := .Release.Name -}}
+{{- if gt (len $name) 45 -}}{{- fail "Helm release name must not exceed 45 characters" -}}{{- end -}}
+{{- range $part := list "api" "worker" }}
+{{- $cfg := index $root.Values $part }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-{{ $part }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-{{ $part }}
+spec:
+  replicas: {{ if eq $part "api" }}{{ $root.Values.api.replicas }}{{ else }}1{{ end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}-{{ $part }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}-{{ $part }}
+    spec:
+      serviceAccountName: {{ $name }}-{{ $part }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      {{- with $root.Values.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ $part }}
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/{{ $part }}"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{ $root.Values.resources | toYaml | nindent 12 }}
+          env:
+            - {name: DBAAS_DSN_FILE, value: /run/db/dsn}
+            {{- if eq $part "api" }}
+            - {name: DBAAS_TLS_CERT_FILE, value: /run/tls/tls.crt}
+            - {name: DBAAS_TLS_KEY_FILE, value: /run/tls/tls.key}
+            - {name: DBAAS_OIDC_ISSUER, value: {{ required "api.issuer required" $cfg.issuer | quote }}}
+            - {name: DBAAS_OIDC_AUDIENCE, value: {{ required "api.audience required" $cfg.audience | quote }}}
+            {{- if $cfg.oidcCASecret }}
+            - {name: DBAAS_OIDC_CA_FILE, value: /run/oidc/ca.crt}
+            {{- end }}
+          ports:
+            - {name: https, containerPort: 8443}
+          startupProbe:
+            httpGet: {scheme: HTTPS, port: https, path: /livez}
+            failureThreshold: 20
+            periodSeconds: 3
+          readinessProbe:
+            httpGet: {scheme: HTTPS, port: https, path: /readyz}
+          livenessProbe:
+            httpGet: {scheme: HTTPS, port: https, path: /livez}
+            {{- else }}
+            - {name: DBAAS_CLUSTER_ID, value: {{ $cluster | quote }}}
+            - {name: DBAAS_KUBE_URL, value: "https://kubernetes.default.svc"}
+            - {name: DBAAS_KUBE_TOKEN_FILE, value: /run/kube/token}
+            - {name: DBAAS_KUBE_CA_FILE, value: /run/kube/ca.crt}
+            {{- end }}
+          volumeMounts:
+            - {name: db, mountPath: /run/db, readOnly: true}
+            {{- if eq $part "api" }}
+            - {name: tls, mountPath: /run/tls, readOnly: true}
+            {{- if $cfg.oidcCASecret }}
+            - {name: oidc-ca, mountPath: /run/oidc, readOnly: true}
+            {{- end }}
+            {{- else }}
+            - {name: kube, mountPath: /run/kube, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: db
+          secret: {secretName: {{ $cfg.dbSecret | quote }}, defaultMode: 0440}
+        {{- if eq $part "api" }}
+        - name: tls
+          secret: {secretName: {{ required "api.tlsSecret required" $cfg.tlsSecret | quote }}, defaultMode: 0440}
+        {{- if $cfg.oidcCASecret }}
+        - name: oidc-ca
+          secret: {secretName: {{ $cfg.oidcCASecret | quote }}, defaultMode: 0440}
+        {{- end }}
+        {{- else }}
+        - name: kube
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-api
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}-api
+  ports:
+    - {name: https, port: 8443, targetPort: https}
+{{- range $workerNS | uniq }}
+{{- if or (eq . $root.Release.Namespace) (not (regexMatch `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$` .)) -}}
+{{- fail "worker namespaces must be distinct from the control-plane namespace" -}}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-provisioner
+  namespace: {{ . | quote }}
+rules:
+  - apiGroups: [apps.kubeblocks.io]
+    resources: [clusters]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-provisioner
+  namespace: {{ . | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-worker
+    namespace: {{ $root.Release.Namespace | quote }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-provisioner}
+{{- end }}
