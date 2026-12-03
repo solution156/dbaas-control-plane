@@ -2,6 +2,8 @@
 ARG GO_IMAGE
 FROM ${GO_IMAGE} AS build
 WORKDIR /src
+ARG GOPROXY=https://proxy.golang.org
+ARG GOSUMDB=sum.golang.org
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify

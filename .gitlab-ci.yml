@@ -1,0 +1,29 @@
+# Dedicated, trusted internal Linux shell runner with Go, Docker, skopeo and Trivy.
+# This pipeline does not apply or sync anything to Kubernetes.
+stages: [test, build]
+workflow:
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH'
+variables:
+  GOTOOLCHAIN: local
+  GOSUMDB: "off" # Runner uses an approved internal GOPROXY; go.sum remains enforced.
+default:
+  tags: [dbaas-internal-shell]
+verify:
+  stage: test
+  script:
+    - bash scripts/check-runner-inputs.sh
+    - go mod download
+    - go mod verify
+    - go vet ./...
+    - bash scripts/test-postgres.sh # runner already has the approved test image by digest
+build_dev:
+  stage: build
+  needs: [verify]
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH'
+      when: manual
+  script:
+    - bash scripts/build-dev.sh
+  artifacts:
+    paths: [build-evidence/]

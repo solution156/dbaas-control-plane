@@ -2,13 +2,13 @@ image: ""
 imagePullSecret: ""
 api:
   replicas: 1
-  dbSecret: ""
+  dbSecret: "" # dsn required; optionally include ca.crt in this same Secret
   tlsSecret: ""
   issuer: ""
   audience: ""
   oidcCASecret: ""
 worker:
-  dbSecret: ""
+  dbSecret: "" # dsn required; optionally include ca.crt in this same Secret
   clusterId: ""
   namespaces: []
 resources:
