@@ -23,10 +23,13 @@ trivy image --image-src docker --skip-db-update --skip-java-db-update --offline-
   --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output build-evidence/scan.json "$image"
 trivy image --image-src docker --skip-db-update --skip-java-db-update --offline-scan \
   --format cyclonedx --output build-evidence/sbom.json "$image"
-docker push "$image"
-digest=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --no-tags --format '{{.Digest}}' "docker://$image")
+docker push "$image" | tee "$DOCKER_CONFIG/push.log"
+digest=$(awk '/digest: sha256:/ {for(i=1;i<NF;i++) if ($i=="digest:") print $(i+1)}' "$DOCKER_CONFIG/push.log")
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-config=$(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --config "docker://$HARBOR_IMAGE_REPO@$digest")
+inspect=(skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --override-os linux --override-arch "$TARGET_ARCH")
+read -r actual _ < <("${inspect[@]}" --raw "docker://$image" | sha256sum)
+[[ sha256:$actual == "$digest" ]]
+config=$("${inspect[@]}" --config "docker://$HARBOR_IMAGE_REPO@$digest")
 python3 -c 'import json, sys; d=json.load(sys.stdin); assert d["architecture"]==sys.argv[1] and d["config"]["Labels"]["org.opencontainers.image.revision"]==sys.argv[2]' "$TARGET_ARCH" "$CI_COMMIT_SHA" <<< "$config"
 printf '%s@%s
 ' "$HARBOR_IMAGE_REPO" "$digest" > build-evidence/image.txt
