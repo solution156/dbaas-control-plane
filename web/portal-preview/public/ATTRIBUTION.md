@@ -1,0 +1,8 @@
+# Cozystack Console attribution
+
+Source: `https://github.com/cozystack/cozystack.git`, `v1.7.4`, Git commit `0e20b46397bdc96c66d0006b545a0c27a54ce438`. The local `refs/tags/v1.7.4^{commit}` matched the full approved pin before extraction. Paths below are relative to `packages/system/dashboard/images/console/`. The unmodified upstream Apache License 2.0 is distributed as `public/LICENSE-Cozystack.txt` (no upstream `NOTICE` found in the approved slice/root).
+
+- Copied verbatim under `src/cozystack/`: `packages/ui/src/components/Section.tsx`, `Spinner.tsx`, `StatusBadge.tsx`, `components/ui/button.tsx`, `lib/utils.ts` (the latter paths are relative to `packages/ui/src/`).
+- Modified under `src/cozystack/`: `packages/ui/src/components/layout/{AppShell,Header,Sidebar}.tsx`, `packages/ui/src/index.css`. Retains the shell regions, navigation treatment and theme; substitutes DBaaS-only actions, removes branding, routing and upstream auth hooks; no remote fonts or assets.
+- Adapted visual excerpts in `src/presentation.jsx` / `src/main.jsx`: `apps/console/src/components/AppCard.tsx` (media tile), `apps/console/src/routes/ApplicationListPage.tsx` (table structure/styles), `apps/console/src/routes/MarketplaceList.tsx` (empty state), `apps/console/src/routes/ApplicationOrderPage.tsx` (name field and focused form styles), `apps/console/src/routes/detail/OverviewTab.tsx` (detail Sections and definition list). Replaced all data bindings and state logic with project-scoped DBaaS code.
+- No upstream Kubernetes client, hooks, discovery, token flow, resource schema, admin pages, logos or controllers. This derivative is not a Cozystack Platform install or a fork of the Console.

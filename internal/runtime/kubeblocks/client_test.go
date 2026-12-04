@@ -64,7 +64,7 @@ func TestConflictIsVerifiedAndReadyRequiresCurrentGeneration(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: func() (string, error) { return "test-token", nil }}
-	job := core.Job{InstanceID: "instance-id", Namespace: "db-test", ResourceName: "db-test-id", Spec: json.RawMessage(`{"componentSpecs":[{"name":"redis","replicas":1}]}`)}
+	job := core.Job{Kind: "CREATE", Fence: 1, InstanceID: "instance-id", Namespace: "db-test", ResourceName: "db-test-id", Spec: json.RawMessage(`{"componentSpecs":[{"name":"redis","replicas":1}]}`)}
 	obs, err := c.Ensure(t.Context(), job)
 	if err != nil || obs.UID != "uid-real" || obs.Ready || posts != 1 || gets != 2 {
 		t.Fatalf("unexpected response: %#v %v GET %d POST %d", obs, err, gets, posts)

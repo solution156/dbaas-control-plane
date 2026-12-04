@@ -1,7 +1,12 @@
 -- Synthetic fixtures for a disposable database. Never seed a customer database.
+\if :{?wp2_seed}
+INSERT INTO dbaas.domains(id,name) VALUES ('71000000-0000-4000-8000-000000000001','fixture-domain');
+INSERT INTO dbaas.tenants(id,name,instance_limit,domain_id) SELECT id::uuid,name,1,'71000000-0000-4000-8000-000000000001'::uuid FROM (VALUES('30000000-0000-4000-8000-000000000001','fixture-a'),('30000000-0000-4000-8000-000000000002','fixture-b')) t(id,name);
+\else
 INSERT INTO dbaas.tenants (id,name,instance_limit) VALUES
  ('30000000-0000-4000-8000-000000000001','fixture-a',1),
  ('30000000-0000-4000-8000-000000000002','fixture-b',1);
+\endif
 INSERT INTO dbaas.clusters VALUES
  ('20000000-0000-4000-8000-000000000001','fixture-region'),
  ('20000000-0000-4000-8000-000000000002','fixture-region');

@@ -42,8 +42,26 @@ func TestProvisioningWithPostgres(t *testing.T) {
 	if _, err = w.DB.Exec(ctx, `SELECT subject FROM dbaas.project_principals`); err == nil {
 		t.Fatal("worker can read IAM membership")
 	}
-	alice, bob := Actor{"https://idp.example.invalid", "alice"}, Actor{"https://idp.example.invalid", "bob"}
-	viewer := Actor{"https://idp.example.invalid", "viewer"}
+	alice, bob := Actor{Issuer: "https://idp.example.invalid", Subject: "alice"}, Actor{Issuer: "https://idp.example.invalid", Subject: "bob"}
+	viewer := Actor{Issuer: "https://idp.example.invalid", Subject: "viewer"}
+	variant := os.Getenv("DBAAS_TEST_VARIANT")
+	for role, db := range map[string]*pgxpool.Pool{"dbaas_api": api, "dbaas_worker": worker} {
+		var identity, database string
+		var bypass bool
+		if err := db.QueryRow(ctx, `SELECT current_user,current_database(),rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user`).Scan(&identity, &database, &bypass); err != nil || identity != role || database != variant || bypass {
+			t.Fatalf("invalid isolated role/variant: %s %s %v", identity, database, err)
+		}
+	}
+	if variant == "wp2_upgrade" {
+		old, err := a.Create(ctx, alice, projectA, "legacy-first", CreateRequest{"legacy-db", "postgres@1"})
+		if err != nil || old.ID != "50000000-0000-4000-8000-000000000001" {
+			t.Fatalf("legacy replay: %v %v", old, err)
+		}
+		v, err := a.GetInstance(ctx, bob, projectB, "40000000-0000-4000-8000-000000000002")
+		if err != nil || v.Reservation != "held" || v.Runtime != "unknown" {
+			t.Fatalf("ambiguous legacy: %v %v", v, err)
+		}
+	}
 	request := CreateRequest{Name: "original", Offering: "postgres@1"}
 	op, err := a.Create(ctx, alice, projectA, "first", request)
 	if err != nil {
@@ -83,10 +101,10 @@ func TestProvisioningWithPostgres(t *testing.T) {
 	if err != nil || second.ID != first.ID || second.Fence == first.Fence {
 		t.Fatalf("reclaim: %#v %v", second, err)
 	}
-	if err = w.Record(ctx, first, Observation{UID: "abc", Ready: true}); !errors.Is(err, ErrLeaseLost) {
+	if err = w.Record(ctx, first, Observation{UID: "abc", Ready: true, Generation: 1, ObservedGeneration: 1}); !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("stale worker wrote: %v", err)
 	}
-	if err = w.Record(ctx, second, Observation{UID: "abc", Ready: true}); err != nil {
+	if err = w.Record(ctx, second, Observation{UID: "abc", Ready: true, Generation: 1, ObservedGeneration: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if got, e := a.GetOperation(ctx, alice, projectA, op.ID); e != nil || got.State != "succeeded" {
@@ -96,6 +114,37 @@ func TestProvisioningWithPostgres(t *testing.T) {
 		t.Fatalf("shared quota: %v", err)
 	}
 
+	v, err := a.GetInstance(ctx, viewer, projectA, op.InstanceID)
+	if err != nil || v.Runtime != "operator_ready" || v.SQL != "not_tested" || v.Reservation != "used" || len(v.Revision) != 64 {
+		t.Fatalf("read model: %v %v", v, err)
+	}
+	if _, err = a.GetInstance(ctx, bob, projectA, op.InstanceID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross project: %v", err)
+	}
+	if _, err = a.Reconcile(ctx, viewer, projectA, op.InstanceID, "first"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("viewer reconcile: %v", err)
+	}
+	again, err := a.Reconcile(ctx, alice, projectA, op.InstanceID, "first")
+	if err != nil || again.ID == op.ID {
+		t.Fatalf("second operation: %v %v", again, err)
+	}
+	replay, err := a.Reconcile(ctx, alice, projectA, op.InstanceID, "first")
+	if err != nil || replay.ID != again.ID {
+		t.Fatal("reconcile replay", err)
+	}
+	if _, err = a.Reconcile(ctx, alice, projectA, op.InstanceID, "overlap"); !errors.Is(err, ErrConflict) {
+		t.Fatal("reconcile overlap", err)
+	}
+	j, err := w.Claim(ctx, clusterA, 5*time.Second)
+	if err != nil || j.Kind != "RECONCILE" || j.RemoteUID != "abc" || j.Revision != v.Revision || j.PlacementID != second.PlacementID {
+		t.Fatalf("wrong reconcile contract %v %v", j, err)
+	}
+	if err = w.Record(ctx, j, Observation{UID: "abc", Ready: true, Generation: 2, ObservedGeneration: 1}); !errors.Is(err, ErrInvalid) {
+		t.Fatal("accepted stale generation", err)
+	}
+	if err = w.Record(ctx, j, Observation{UID: "abc", Ready: true, Generation: 2, ObservedGeneration: 2}); err != nil {
+		t.Fatal(err)
+	}
 	// Race two distinct engines for the same last project/tenant reservation.
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
@@ -122,5 +171,29 @@ func TestProvisioningWithPostgres(t *testing.T) {
 	}
 	if ok != 1 || quota != 1 {
 		t.Fatalf("got %d successes and %d quota rejections", ok, quota)
+	}
+	j, err = w.Claim(ctx, clusterA, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Record(ctx, j, Observation{Blocked: true, NoWrite: true}); err != nil {
+		t.Fatal(err)
+	}
+	v, err = a.GetInstance(ctx, bob, projectB, j.InstanceID)
+	if err != nil || v.Reservation != "released" {
+		t.Fatal("unambiguous failure not released", v, err)
+	}
+	if _, err = a.Create(ctx, bob, projectB, "after-release", CreateRequest{"replacement", "postgres@1"}); err != nil {
+		t.Fatal(err)
+	}
+	j, err = w.Claim(ctx, clusterA, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Record(ctx, j, Observation{Blocked: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Create(ctx, bob, projectB, "unknown", CreateRequest{"one-more", "postgres@1"}); !errors.Is(err, ErrQuota) {
+		t.Fatal("ambiguous outcome freed quota", err)
 	}
 }

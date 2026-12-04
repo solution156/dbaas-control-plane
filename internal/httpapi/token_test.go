@@ -32,6 +32,7 @@ func TestAccessTokenVerification(t *testing.T) {
 	}{
 		{"access", "at+jwt", "dbaas-api", issuer, now.Add(time.Minute), key, true},
 		{"id token", "JWT", "dbaas-api", issuer, now.Add(time.Minute), key, false},
+		{"authentik-native-access-denied-until-profile-approved", "JWT", "dbaas-api", issuer, now.Add(time.Minute), key, false},
 		{"wrong audience", "at+jwt", "other", issuer, now.Add(time.Minute), key, false},
 		{"wrong issuer", "at+jwt", "dbaas-api", issuer + "/other", now.Add(time.Minute), key, false},
 		{"expired", "at+jwt", "dbaas-api", issuer, now.Add(-time.Minute), key, false},
@@ -43,6 +44,9 @@ func TestAccessTokenVerification(t *testing.T) {
 				t.Fatal(err)
 			}
 			raw := []byte(fmt.Sprintf(`{"iss":%q,"aud":%q,"sub":"alice","iat":%d,"exp":%d,"client_id":"frontend","jti":"fixture"}`, tc.iss, tc.audience, now.Unix(), tc.exp.Unix()))
+			if tc.name == "authentik-native-access-denied-until-profile-approved" {
+				raw = []byte(fmt.Sprintf(`{"iss":%q,"aud":"dbaas-api","sub":"alice","iat":%d,"exp":%d,"azp":"frontend","uid":"fixture-only","scope":"openid dbaas","jti":"fixture"}`, issuer, now.Unix(), tc.exp.Unix()))
+			}
 			signed, err := signer.Sign(raw)
 			if err != nil {
 				t.Fatal(err)

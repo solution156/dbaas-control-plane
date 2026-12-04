@@ -53,6 +53,9 @@ type resource struct {
 // response can be retried, but a previously observed resource that disappears
 // is not automatically replaced. Product readiness here means operator-ready.
 func (c Client) Ensure(ctx context.Context, j core.Job) (core.Observation, error) {
+	if j.Kind != "CREATE" && j.Kind != "RECONCILE" || j.Fence > 120 || j.Kind == "RECONCILE" && j.RemoteUID == "" {
+		return core.Observation{Blocked: true}, nil
+	}
 	base, err := url.Parse(c.BaseURL)
 	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || (base.Path != "" && base.Path != "/") || base.RawQuery != "" || base.Fragment != "" || c.HTTP == nil || c.Token == nil {
 		return core.Observation{}, errors.New("invalid Kubernetes client configuration")
@@ -61,8 +64,8 @@ func (c Client) Ensure(ctx context.Context, j core.Job) (core.Observation, error
 		return core.Observation{}, errors.New("invalid resource identity")
 	}
 	var spec map[string]json.RawMessage
-	if err := json.Unmarshal(j.Spec, &spec); err != nil || len(spec) == 0 {
-		return core.Observation{Blocked: true}, nil
+	if err := json.Unmarshal(j.Spec, &spec); err != nil || len(spec) == 0 || !bindTLS(spec, j) {
+		return core.Observation{Blocked: true, NoWrite: j.Kind == "CREATE" && j.Fence == 1 && j.RemoteUID == ""}, nil
 	}
 	spec["terminationPolicy"] = json.RawMessage(`"DoNotTerminate"`)
 	body, err := json.Marshal(spec)
@@ -83,7 +86,7 @@ func (c Client) Ensure(ctx context.Context, j core.Job) (core.Observation, error
 	case http.StatusOK:
 		return observe(want, got, j.RemoteUID), nil
 	case http.StatusNotFound:
-		if j.RemoteUID != "" {
+		if j.RemoteUID != "" || j.Kind == "RECONCILE" {
 			return core.Observation{Blocked: true}, nil
 		}
 	default:
@@ -122,7 +125,12 @@ func observe(want, got resource, previousUID string) core.Observation {
 	if got.Version != want.Version || got.Kind != want.Kind || !preservesSpec(want.Spec, got.Spec) {
 		return core.Observation{UID: m.UID, Blocked: true}
 	}
-	return core.Observation{UID: m.UID, Ready: got.Status != nil && m.Generation > 0 && got.Status.ObservedGeneration == m.Generation && got.Status.Phase == "Running"}
+	o := core.Observation{UID: m.UID, Generation: m.Generation}
+	if got.Status != nil {
+		o.ObservedGeneration = got.Status.ObservedGeneration
+		o.Ready = m.Generation > 0 && o.ObservedGeneration == m.Generation && got.Status.Phase == "Running"
+	}
+	return o
 }
 
 // Allow defaulted object fields, but do not trust the intent annotation alone.

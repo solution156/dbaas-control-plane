@@ -27,7 +27,7 @@ var (
 )
 
 type Store struct{ DB *pgxpool.Pool }
-type Actor struct{ Issuer, Subject string }
+type Actor struct{ Issuer, Subject, ClientID string }
 type CreateRequest struct {
 	Name     string `json:"name"`
 	Offering string `json:"offering"`
@@ -40,13 +40,15 @@ type Operation struct {
 	ObservedAt *time.Time `json:"observedAt,omitempty"`
 }
 type Job struct {
+	Kind, PlacementID, Revision                        string
 	ID, InstanceID, Namespace, ResourceName, RemoteUID string
 	Fence                                              int64
 	Spec                                               json.RawMessage
 }
 type Observation struct {
-	UID            string
-	Ready, Blocked bool
+	UID                            string
+	Ready, Blocked, NoWrite        bool
+	Generation, ObservedGeneration int64
 }
 
 func (s Store) actorTx(ctx context.Context, a Actor) (pgx.Tx, error) {
@@ -57,7 +59,7 @@ func (s Store) actorTx(ctx context.Context, a Actor) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.Exec(ctx, `SELECT set_config('dbaas.issuer',$1,true),set_config('dbaas.subject',$2,true)`, a.Issuer, a.Subject); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT set_config('dbaas.contract','2',true),set_config('dbaas.issuer',$1,true),set_config('dbaas.subject',$2,true),set_config('dbaas.client',$3,true)`, a.Issuer, a.Subject, a.ClientID); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -100,7 +102,7 @@ func (s Store) Create(ctx context.Context, a Actor, project, key string, r Creat
 	}
 	var same bool
 	var previous Operation
-	err = tx.QueryRow(ctx, `SELECT `+columns+`, fingerprint=$5 FROM dbaas.operations WHERE project_id=$1 AND issuer=$2 AND subject=$3 AND idem_key=$4`, project, a.Issuer, a.Subject, key, intent[:]).Scan(&previous.ID, &previous.InstanceID, &previous.State, &previous.CreatedAt, &previous.ObservedAt, &same)
+	err = tx.QueryRow(ctx, `SELECT `+columns+`, fingerprint=$5 FROM dbaas.operations WHERE project_id=$1 AND issuer=$2 AND subject=$3 AND idem_key=$4 AND op_type='CREATE'`, project, a.Issuer, a.Subject, key, intent[:]).Scan(&previous.ID, &previous.InstanceID, &previous.State, &previous.CreatedAt, &previous.ObservedAt, &same)
 	if err == nil {
 		if !same {
 			return Operation{}, ErrConflict
@@ -181,47 +183,70 @@ func (s Store) Claim(ctx context.Context, cluster string, ttl time.Duration) (jo
 	if !UUID.MatchString(cluster) || ttl < time.Second || ttl > 10*time.Minute {
 		return Job{}, ErrInvalid
 	}
-	err = s.DB.QueryRow(ctx, `WITH next AS (
-   SELECT id FROM dbaas.operations WHERE cluster_id=$1 AND state IN ('pending','provisioning')
+	tx, err := workerTx(ctx, s)
+	if err != nil {
+		return Job{}, err
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `WITH next AS (
+   SELECT id FROM dbaas.operations WHERE cluster_id=$1 AND op_type IN ('CREATE','RECONCILE') AND state IN ('pending','provisioning')
     AND run_after<=now() AND (lease_until IS NULL OR lease_until<=now())
    ORDER BY run_after,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
  ), claim AS (
    UPDATE dbaas.operations o SET fence=o.fence+1,lease_until=now()+($2::bigint * interval '1 millisecond'), state='provisioning'
-   FROM next WHERE o.id=next.id RETURNING o.id,o.fence,o.instance_id,o.remote_uid
- ) SELECT c.id::text,c.fence,c.instance_id::text,coalesce(c.remote_uid,''),i.namespace,i.resource_name,i.spec
-   FROM claim c JOIN dbaas.instances i ON i.id=c.instance_id`, cluster, ttl.Milliseconds()).Scan(&job.ID, &job.Fence, &job.InstanceID, &job.RemoteUID, &job.Namespace, &job.ResourceName, &job.Spec)
-	return job, notFound(err)
+   FROM next WHERE o.id=next.id RETURNING o.id,o.fence,o.instance_id,o.remote_uid,o.placement_id,o.op_type
+ ) SELECT c.id::text,c.fence,c.instance_id::text,coalesce(c.remote_uid,''),p.namespace,p.resource_name,i.spec,c.op_type,p.id::text,i.revision
+   FROM claim c JOIN dbaas.placements p ON p.id=c.placement_id AND p.phase<>'retired' JOIN dbaas.instances i ON i.id=c.instance_id`, cluster, ttl.Milliseconds()).Scan(&job.ID, &job.Fence, &job.InstanceID, &job.RemoteUID, &job.Namespace, &job.ResourceName, &job.Spec, &job.Kind, &job.PlacementID, &job.Revision)
+	if err != nil {
+		return Job{}, notFound(err)
+	}
+	return job, tx.Commit(ctx)
+}
+
+const maxAttempts = 120
+
+func workerTx(ctx context.Context, s Store) (pgx.Tx, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `SET LOCAL dbaas.contract='2'`); err != nil {
+		tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 // Record refuses observations from expired leases. A retry/blocked operation
 // never frees the reservation automatically: the external resource may exist.
 func (s Store) Record(ctx context.Context, j Job, o Observation) error {
-	if o.Ready && (o.UID == "" || o.Blocked) {
+	if o.NoWrite && (!o.Blocked || o.UID != "" || j.RemoteUID != "" || j.Fence != 1 || j.Kind != "CREATE") || o.Ready && (o.UID == "" || o.Blocked || o.Generation <= 0 || o.Generation != o.ObservedGeneration) {
 		return ErrInvalid
 	}
 	state := "provisioning"
-	if o.Blocked {
+	if o.Blocked || (!o.Ready && j.Fence >= maxAttempts) {
 		state = "blocked"
 	} else if o.Ready {
 		state = "succeeded"
 	}
-	tx, err := s.DB.Begin(ctx)
+	tx, err := workerTx(ctx, s)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `UPDATE dbaas.operations SET state=$3,remote_uid=coalesce(nullif($4,''),remote_uid),
     observed_at=CASE WHEN $4<>'' AND $3<>'blocked' THEN now() ELSE observed_at END,
-    run_after=now()+interval '5 seconds',lease_until=NULL WHERE id=$1 AND fence=$2 AND lease_until>now()
-    AND (remote_uid IS NULL OR $4='' OR remote_uid=$4)`, j.ID, j.Fence, state, o.UID)
+    generation=nullif($5,0),observed_generation=nullif($6,0),no_write=$7,
+    run_after=now()+least(60,5*fence)*interval '1 second',lease_until=NULL WHERE id=$1 AND fence=$2 AND lease_until>clock_timestamp()
+    AND (remote_uid IS NULL OR $4='' OR remote_uid=$4)`, j.ID, j.Fence, state, o.UID, o.Generation, o.ObservedGeneration, o.NoWrite)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrLeaseLost
 	}
-	if o.Ready || o.Blocked {
-		if _, err = tx.Exec(ctx, `INSERT INTO dbaas.audit (id,operation_id,action,principal) VALUES(gen_random_uuid(),$1,$2,session_user)`, j.ID, "create_"+state); err != nil {
+	if state == "succeeded" || state == "blocked" {
+		if _, err = tx.Exec(ctx, `INSERT INTO dbaas.audit (id,operation_id,action,principal) VALUES(gen_random_uuid(),$1,$2,session_user)`, j.ID, j.Kind+"_"+state); err != nil {
 			return err
 		}
 	}

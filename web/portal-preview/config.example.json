@@ -1,0 +1,7 @@
+{
+  "mode": "portal",
+  "issuer": "https://identity.example.invalid/application/o/portal/",
+  "client": "dbaas-portal",
+  "scope": "openid dbaas",
+  "redirect": "https://portal-preview.example.invalid/portal-preview/"
+}

@@ -1,0 +1,7 @@
+{
+  "mode": "admin",
+  "issuer": "https://identity.example.invalid/application/o/admin/",
+  "client": "dbaas-admin",
+  "scope": "openid dbaas",
+  "redirect": "https://admin.example.invalid/admin/"
+}

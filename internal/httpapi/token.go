@@ -44,5 +44,5 @@ func (a AccessTokens) Authenticate(ctx context.Context, raw string) (core.Actor,
 	if t.Claims(&claims) != nil || claims.ClientID == "" || claims.JWTID == "" {
 		return core.Actor{}, errToken
 	}
-	return core.Actor{Issuer: t.Issuer, Subject: t.Subject}, nil
+	return core.Actor{Issuer: t.Issuer, Subject: t.Subject, ClientID: claims.ClientID}, nil
 }
