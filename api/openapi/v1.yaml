@@ -6,6 +6,73 @@ info:
 security:
   - accessToken: []
 paths:
+  /v1/projects/{project}/offerings:
+    parameters:
+    - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listOfferings
+      responses:
+        '200':
+          description: Entitled published revisions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Offering'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/projects/{project}/offerings/{code}:
+    parameters:
+    - $ref: '#/components/parameters/Project'
+    - in: path
+      name: code
+      required: true
+      schema:
+        type: string
+    put:
+      operationId: enableOffering
+      responses:
+        '204':
+          description: Admin client and project-scoped publisher grant required. Idempotent.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/projects/{project}/instances/{id}/connection:
+    parameters:
+    - $ref: '#/components/parameters/Project'
+    - $ref: '#/components/parameters/InstanceID'
+    get:
+      operationId: getConnection
+      responses:
+        '200':
+          description: Serving UID attested by the operator; broker authorizes retrieval
+            separately.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Connection'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /v1/projects/{project}/instances:
     parameters:
       - $ref: '#/components/parameters/Project'
@@ -44,6 +111,43 @@ paths:
         '415': {$ref: '#/components/responses/Error'}
         '422': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
+  /v1/projects/{project}/instances/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/InstanceID'
+    get:
+      operationId: getInstance
+      responses:
+        '200':
+          description: Project-scoped status; operator convergence is not a SQL probe
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Instance'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/projects/{project}/instances/{id}/reconcile:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/InstanceID'
+    post:
+      operationId: reconcileInstance
+      description: Observe the known placement UID without recreating an absent object. No request body.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}}
+      responses:
+        '202':
+          description: Accepted or replayed reconcile operation
+          headers: {Location: {schema: {type: string, format: uri-reference}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Operation'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
   /v1/projects/{project}/operations/{id}:
     parameters:
       - $ref: '#/components/parameters/Project'
@@ -67,6 +171,7 @@ components:
   securitySchemes:
     accessToken: {type: http, scheme: bearer, bearerFormat: JWT}
   parameters:
+    InstanceID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
     Project:
       name: project
       in: path
@@ -83,6 +188,36 @@ components:
             properties:
               code: {type: string}
   schemas:
+    Offering:
+      type: object
+      required: [code, engine, version, revision]
+      properties:
+        code: {type: string}
+        engine: {type: string}
+        version: {type: string}
+        revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+    Connection:
+      type: object
+      required: [host, port, sslmode, brokerRef, caRef]
+      properties:
+        host: {type: string, format: hostname}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        sslmode: {const: verify-full}
+        brokerRef: {type: string, format: uuid}
+        caRef: {type: string, format: uuid}
+    Instance:
+      type: object
+      required: [id, name, offering, revision, reservation, placement, runtime, sql]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        offering: {type: string}
+        revision: {type: string, pattern: '^[0-9a-f]{64}$'}
+        reservation: {type: string, enum: [held, used, released]}
+        placement: {type: string, enum: [assigned, serving, unassigned]}
+        runtime: {type: string, enum: [unknown, stale, operator_ready, converging]}
+        observedAt: {type: string, format: date-time}
+        sql: {const: not_tested}
     Operation:
       type: object
       required: [id, instanceId, state, createdAt]

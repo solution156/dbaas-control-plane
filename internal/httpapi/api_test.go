@@ -24,8 +24,9 @@ func (fakeAuth) Authenticate(_ context.Context, token string) (core.Actor, error
 }
 
 type fakeStore struct {
-	n   int
-	err error
+	core.Store // Only original route methods overridden in this unit fixture; catalog is exercised with PostgreSQL.
+	n          int
+	err        error
 }
 
 func (s *fakeStore) Create(_ context.Context, a core.Actor, project, key string, r core.CreateRequest) (core.Operation, error) {
@@ -36,6 +37,12 @@ func (s *fakeStore) Create(_ context.Context, a core.Actor, project, key string,
 	return core.Operation{ID: opID}, s.err
 }
 func (s *fakeStore) GetOperation(context.Context, core.Actor, string, string) (core.Operation, error) {
+	return core.Operation{}, core.ErrNotFound
+}
+func (s *fakeStore) GetInstance(context.Context, core.Actor, string, string) (core.Instance, error) {
+	return core.Instance{}, core.ErrNotFound
+}
+func (s *fakeStore) Reconcile(context.Context, core.Actor, string, string, string) (core.Operation, error) {
 	return core.Operation{}, core.ErrNotFound
 }
 func TestHTTPContract(t *testing.T) {

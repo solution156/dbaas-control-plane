@@ -14,6 +14,11 @@ import (
 )
 
 type Repository interface {
+	Offerings(context.Context, core.Actor, string) ([]core.Offering, error)
+	Enable(context.Context, core.Actor, string, string) error
+	Connection(context.Context, core.Actor, string, string) (core.Connection, error)
+	GetInstance(context.Context, core.Actor, string, string) (core.Instance, error)
+	Reconcile(context.Context, core.Actor, string, string, string) (core.Operation, error)
 	Create(context.Context, core.Actor, string, string, core.CreateRequest) (core.Operation, error)
 	GetOperation(context.Context, core.Actor, string, string) (core.Operation, error)
 }
@@ -88,6 +93,58 @@ func New(db Repository, auth Authenticator, ping func(context.Context) error) ht
 			return
 		}
 		reply(w, 200, op)
+	}))
+	mux.HandleFunc("GET /v1/projects/{project}/instances/{id}", handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+		v, err := db.GetInstance(r.Context(), a, r.PathValue("project"), r.PathValue("id"))
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		reply(w, 200, v)
+	}))
+	mux.HandleFunc("POST /v1/projects/{project}/instances/{id}/reconcile", handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+		k := r.Header.Values("Idempotency-Key")
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+		if len(k) != 1 || len(body) != 0 || err != nil {
+			failure(w, 400, "invalid_request")
+			return
+		}
+		p := r.PathValue("project")
+		op, err := db.Reconcile(r.Context(), a, p, r.PathValue("id"), k[0])
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		w.Header().Set("Location", "/v1/projects/"+p+"/operations/"+op.ID)
+		reply(w, 202, op)
+	}))
+	mux.HandleFunc("GET /v1/projects/{project}/offerings", handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+		v, err := db.Offerings(r.Context(), a, r.PathValue("project"))
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		reply(w, 200, v)
+	}))
+	mux.HandleFunc("PUT /v1/projects/{project}/offerings/{code}", handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+		if err != nil || len(body) != 0 {
+			failure(w, 400, "invalid_request")
+			return
+		}
+		if err := db.Enable(r.Context(), a, r.PathValue("project"), r.PathValue("code")); err != nil {
+			storeError(w, err)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	mux.HandleFunc("GET /v1/projects/{project}/instances/{id}/connection", handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+		v, err := db.Connection(r.Context(), a, r.PathValue("project"), r.PathValue("id"))
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		reply(w, 200, v)
 	}))
 	return mux
 }

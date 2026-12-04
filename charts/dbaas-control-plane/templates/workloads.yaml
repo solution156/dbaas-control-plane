@@ -66,6 +66,11 @@ spec:
             - {name: DBAAS_TLS_KEY_FILE, value: /run/tls/tls.key}
             - {name: DBAAS_OIDC_ISSUER, value: {{ required "api.issuer required" $cfg.issuer | quote }}}
             - {name: DBAAS_OIDC_AUDIENCE, value: {{ required "api.audience required" $cfg.audience | quote }}}
+            {{- with $cfg.authentik }}
+            - {name: DBAAS_TOKEN_PROFILE, value: authentik-introspect}
+            - {name: DBAAS_AK_CONFIG, value: {{ required "supply authentik.config" .config | toJson | quote }}}
+            - {name: DBAAS_INTROSPECTION_SECRET_FILE, value: /run/introspect/client-secret}
+            {{- end }}
             {{- if $cfg.oidcCASecret }}
             - {name: DBAAS_OIDC_CA_FILE, value: /run/oidc/ca.crt}
             {{- end }}
@@ -89,6 +94,9 @@ spec:
             - {name: db, mountPath: /run/db, readOnly: true}
             {{- if eq $part "api" }}
             - {name: tls, mountPath: /run/tls, readOnly: true}
+            {{- with $cfg.authentik }}
+            - {name: introspect, mountPath: /run/introspect, readOnly: true}
+            {{- end }}
             {{- if $cfg.oidcCASecret }}
             - {name: oidc-ca, mountPath: /run/oidc, readOnly: true}
             {{- end }}
@@ -99,6 +107,10 @@ spec:
         - name: db
           secret: {secretName: {{ $cfg.dbSecret | quote }}, defaultMode: 0440}
         {{- if eq $part "api" }}
+        {{- with $cfg.authentik }}
+        - name: introspect
+          secret: {secretName: {{ required "supply introspection Secret name" .secretName | quote }}, defaultMode: 0440, items: [{key: client-secret, path: client-secret}]}
+        {{- end }}
         - name: tls
           secret: {secretName: {{ required "api.tlsSecret required" $cfg.tlsSecret | quote }}, defaultMode: 0440}
         {{- if $cfg.oidcCASecret }}

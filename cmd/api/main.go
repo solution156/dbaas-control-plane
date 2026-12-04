@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -42,16 +43,35 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return errors.New("OIDC trust configuration unavailable")
 	}
-	provider, err := oidc.NewProvider(oidc.ClientContext(initCtx, client), issuer)
-	if err != nil {
-		return errors.New("OIDC discovery failed")
+	var auth httpapi.Authenticator
+	switch os.Getenv("DBAAS_TOKEN_PROFILE") {
+	case "authentik-introspect":
+		var cfg httpapi.AKConfig
+		if json.Unmarshal([]byte(os.Getenv("DBAAS_AK_CONFIG")), &cfg) != nil || cfg.Clients[issuer] == "" {
+			return errors.New("invalid Authentik client configuration")
+		}
+		secret, err := platform.ReadValue(os.Getenv("DBAAS_INTROSPECTION_SECRET_FILE"))
+		if err != nil {
+			return errors.New("introspection credential missing")
+		}
+		auth, err = httpapi.NewAuthentik(initCtx, client, cfg, audience, secret)
+		if err != nil {
+			return err
+		}
+	case "", "rfc9068":
+		provider, err := oidc.NewProvider(oidc.ClientContext(initCtx, client), issuer)
+		if err != nil {
+			return errors.New("OIDC discovery failed")
+		}
+		auth = httpapi.AccessTokens{Verifier: provider.VerifierContext(oidc.ClientContext(context.Background(), client), &oidc.Config{ClientID: audience, SupportedSigningAlgs: []string{oidc.RS256}})}
+	default:
+		return errors.New("unknown token profile")
 	}
-	verifier := provider.VerifierContext(oidc.ClientContext(context.Background(), client), &oidc.Config{ClientID: audience, SupportedSigningAlgs: []string{oidc.RS256}})
 	cert, key := os.Getenv("DBAAS_TLS_CERT_FILE"), os.Getenv("DBAAS_TLS_KEY_FILE")
 	if cert == "" || key == "" {
 		return errors.New("API TLS certificate and key are required")
 	}
-	srv := &http.Server{Addr: ":8443", Handler: httpapi.New(core.Store{DB: db}, httpapi.AccessTokens{Verifier: verifier}, db.Ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 24 << 10}
+	srv := &http.Server{Addr: ":8443", Handler: httpapi.New(core.Store{DB: db}, auth, db.Ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 24 << 10}
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServeTLS(cert, key) }()
 	select {

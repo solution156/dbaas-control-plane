@@ -1,0 +1,10 @@
+-- Run on a populated disposable metadata DB. All fixture actions roll back.
+BEGIN;
+INSERT INTO dbaas.protection_grants VALUES ('10000000-0000-4000-8000-000000000001','fixture_backup','backup'),('10000000-0000-4000-8000-000000000001','fixture_recover','restore');
+SET LOCAL SESSION AUTHORIZATION fixture_backup;
+SELECT dbaas.register_backup('90000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000001',repeat('a',64),clock_timestamp()+interval '1 day');
+DO $$ BEGIN BEGIN PERFORM dbaas.authorize_restore('90000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000002'); RAISE EXCEPTION 'backup principal restored'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;
+RESET SESSION AUTHORIZATION; SET LOCAL SESSION AUTHORIZATION fixture_recover;
+DO $$ BEGIN BEGIN PERFORM dbaas.authorize_restore('90000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000002'); RAISE EXCEPTION 'cross project restore'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; BEGIN PERFORM dbaas.authorize_restore('90000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000001'); RAISE EXCEPTION 'source restore'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;
+RESET SESSION AUTHORIZATION;
+ROLLBACK;
