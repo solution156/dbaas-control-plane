@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -52,10 +51,14 @@ type Observation struct {
 }
 
 func (s Store) actorTx(ctx context.Context, a Actor) (pgx.Tx, error) {
+	return s.beginActorTx(ctx, a, "")
+}
+
+func (s Store) beginActorTx(ctx context.Context, a Actor, access pgx.TxAccessMode) (pgx.Tx, error) {
 	if a.Issuer == "" || a.Subject == "" || len(a.Issuer) > 1000 || len(a.Subject) > 255 {
 		return nil, ErrInvalid
 	}
-	tx, err := s.DB.Begin(ctx)
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: access})
 	if err != nil {
 		return nil, err
 	}
@@ -82,76 +85,18 @@ func (s Store) Create(ctx context.Context, a Actor, project, key string, r Creat
 	if !UUID.MatchString(project) || !keyPattern.MatchString(key) || !namePattern.MatchString(r.Name) || !offeringPattern.MatchString(r.Offering) {
 		return Operation{}, ErrInvalid
 	}
-	payload, _ := json.Marshal(r)
-	intent := sha256.Sum256(payload)
 	tx, err := s.actorTx(ctx, a)
 	if err != nil {
 		return Operation{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var tenant, cluster, ns string
-	if err = tx.QueryRow(ctx, `SELECT tenant_id::text FROM dbaas.projects p WHERE id=$1 AND EXISTS (SELECT 1 FROM dbaas.project_principals WHERE project_id=p.id AND can_provision)`, project).Scan(&tenant); err != nil {
-		return Operation{}, notFound(err)
-	}
-	var tenantLimit, tenantUsed, projectLimit, projectUsed int
-	if err = tx.QueryRow(ctx, `SELECT instance_limit,reserved FROM dbaas.tenants WHERE id=$1 FOR UPDATE`, tenant).Scan(&tenantLimit, &tenantUsed); err != nil {
-		return Operation{}, notFound(err)
-	}
-	if err = tx.QueryRow(ctx, `SELECT cluster_id::text,namespace,instance_limit,reserved FROM dbaas.projects WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, project, tenant).Scan(&cluster, &ns, &projectLimit, &projectUsed); err != nil {
-		return Operation{}, notFound(err)
-	}
-	var same bool
-	var previous Operation
-	err = tx.QueryRow(ctx, `SELECT `+columns+`, fingerprint=$5 FROM dbaas.operations WHERE project_id=$1 AND issuer=$2 AND subject=$3 AND idem_key=$4 AND op_type='CREATE'`, project, a.Issuer, a.Subject, key, intent[:]).Scan(&previous.ID, &previous.InstanceID, &previous.State, &previous.CreatedAt, &previous.ObservedAt, &same)
-	if err == nil {
-		if !same {
-			return Operation{}, ErrConflict
-		}
-		return previous, tx.Commit(ctx)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return Operation{}, err
-	}
-	var engine, version string
-	var spec json.RawMessage
-	if err = tx.QueryRow(ctx, `SELECT o.engine,o.engine_version,o.spec FROM dbaas.offerings o JOIN dbaas.project_offerings p ON p.offering_code=o.code WHERE o.code=$1 AND p.project_id=$2 AND o.enabled`, r.Offering, project).Scan(&engine, &version, &spec); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = ErrOffering
-		}
-		return Operation{}, err
-	}
-	if tenantUsed >= tenantLimit || projectUsed >= projectLimit {
-		return Operation{}, ErrQuota
-	}
-	var instance string
-	if err = tx.QueryRow(ctx, `SELECT gen_random_uuid()::text`).Scan(&instance); err != nil {
-		return Operation{}, err
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO dbaas.instances(id,project_id,tenant_id,cluster_id,namespace,resource_name,name,offering_code,engine,engine_version,spec) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, instance, project, tenant, cluster, ns, "db-"+instance, r.Name, r.Offering, engine, version, spec); err != nil {
+	defer tx.Rollback(ctx)
+	op, err := opResult(tx.QueryRow(ctx, `SELECT `+columns+` FROM dbaas.create_instance($1,$2,$3,$4)`, project, key, r.Name, r.Offering))
+	if err != nil {
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "instances_project_id_name_key" {
-			err = ErrConflict
+			return Operation{}, ErrConflict
 		}
-		return Operation{}, err
-	}
-	op, err := opResult(tx.QueryRow(ctx, `INSERT INTO dbaas.operations (id,instance_id,project_id,tenant_id,cluster_id,issuer,subject,idem_key,fingerprint) VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+columns, instance, project, tenant, cluster, a.Issuer, a.Subject, key, intent[:]))
-	if err != nil {
-		return Operation{}, err
-	}
-	for _, q := range []struct{ query, id string }{
-		{`UPDATE dbaas.tenants SET reserved=reserved+1 WHERE id=$1`, tenant},
-		{`UPDATE dbaas.projects SET reserved=reserved+1 WHERE id=$1`, project},
-	} {
-		tag, e := tx.Exec(ctx, q.query, q.id)
-		if e != nil {
-			return Operation{}, e
-		}
-		if tag.RowsAffected() != 1 {
-			return Operation{}, ErrNotFound
-		}
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO dbaas.audit (id,operation_id,action,principal) VALUES(gen_random_uuid(),$1,'create_requested',$2)`, op.ID, a.Subject); err != nil {
-		return Operation{}, err
+		return Operation{}, salesError(err)
 	}
 	return op, tx.Commit(ctx)
 }
@@ -195,7 +140,7 @@ func (s Store) Claim(ctx context.Context, cluster string, ttl time.Duration) (jo
  ), claim AS (
    UPDATE dbaas.operations o SET fence=o.fence+1,lease_until=now()+($2::bigint * interval '1 millisecond'), state='provisioning'
    FROM next WHERE o.id=next.id RETURNING o.id,o.fence,o.instance_id,o.remote_uid,o.placement_id,o.op_type
- ) SELECT c.id::text,c.fence,c.instance_id::text,coalesce(c.remote_uid,''),p.namespace,p.resource_name,i.spec,c.op_type,p.id::text,i.revision
+ ) SELECT c.id::text,c.fence,c.instance_id::text,coalesce(c.remote_uid,''),p.namespace,p.resource_name,i.spec,c.op_type,p.id::text,coalesce(i.catalog_digest,i.revision)
    FROM claim c JOIN dbaas.placements p ON p.id=c.placement_id AND p.phase<>'retired' JOIN dbaas.instances i ON i.id=c.instance_id`, cluster, ttl.Milliseconds()).Scan(&job.ID, &job.Fence, &job.InstanceID, &job.RemoteUID, &job.Namespace, &job.ResourceName, &job.Spec, &job.Kind, &job.PlacementID, &job.Revision)
 	if err != nil {
 		return Job{}, notFound(err)

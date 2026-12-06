@@ -4,6 +4,7 @@ api:
   replicas: 1
   dbSecret: "" # dsn required; optionally include ca.crt in this same Secret
   tlsSecret: ""
+  cursorSecret: "" # name of an existing Secret with the cursor-key item
   issuer: ""
   audience: ""
   oidcCASecret: ""

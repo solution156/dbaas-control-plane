@@ -14,6 +14,10 @@ import (
 )
 
 type Repository interface {
+	PublishPackage(context.Context, core.Actor, string, core.PublishPackageRequest) (core.PackageVersion, bool, error)
+	RetirePackage(context.Context, core.Actor, string) (core.PackageVersion, error)
+	RegisterPackage(context.Context, core.Actor, string, string) (core.Registration, bool, error)
+	DecideRegistration(context.Context, core.Actor, string, string, string) (core.Registration, error)
 	Offerings(context.Context, core.Actor, string) ([]core.Offering, error)
 	Enable(context.Context, core.Actor, string, string) error
 	Connection(context.Context, core.Actor, string, string) (core.Connection, error)
@@ -27,6 +31,16 @@ type Authenticator interface {
 }
 
 func New(db Repository, auth Authenticator, ping func(context.Context) error) http.Handler {
+	return newHandler(db, auth, ping, core.Store{}, nil)
+}
+
+// NewWithCursorKey enables the scoped read endpoints when encodedKey is a
+// valid unpadded base64url encoding of a shared 32-byte secret.
+func NewWithCursorKey(db core.Store, auth Authenticator, ping func(context.Context) error, encodedKey string) http.Handler {
+	return newHandler(db, auth, ping, db, newCursorKey(encodedKey))
+}
+
+func newHandler(db Repository, auth Authenticator, ping func(context.Context) error, readStore core.Store, key cursorKey) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +52,7 @@ func New(db Repository, auth Authenticator, ping func(context.Context) error) ht
 		}
 		w.WriteHeader(204)
 	})
-	handle := func(fn func(http.ResponseWriter, *http.Request, core.Actor)) http.HandlerFunc {
+	handle := func(fn actorHandler) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			header := r.Header.Values("Authorization")
@@ -55,7 +69,11 @@ func New(db Repository, auth Authenticator, ping func(context.Context) error) ht
 			defer cancel()
 			actor, err := auth.Authenticate(ctx, value)
 			if err != nil {
-				unauthorized(w)
+				if errors.Is(err, errAuthUnavailable) {
+					failure(w, http.StatusServiceUnavailable, "unavailable")
+				} else {
+					unauthorized(w)
+				}
 				return
 			}
 			fn(w, r.WithContext(ctx), actor)
@@ -146,6 +164,19 @@ func New(db Repository, auth Authenticator, ping func(context.Context) error) ht
 		}
 		reply(w, 200, v)
 	}))
+	mux.HandleFunc("PUT /v1/admin/package-versions/{code}", handle(publishPackage(db)))
+	mux.HandleFunc("PUT /v1/admin/package-versions/{code}/retirement", handle(retirePackage(db)))
+	mux.HandleFunc("PUT /v1/projects/{project}/package-versions/{code}/registration", handle(registerPackage(db)))
+	mux.HandleFunc("PUT /v1/admin/projects/{project}/registrations/{id}/decision", handle(decideRegistration(db)))
+	mountReads(func(pattern string, fn actorHandler) {
+		mux.HandleFunc(pattern, handle(func(w http.ResponseWriter, r *http.Request, a core.Actor) {
+			if len(key) == 0 {
+				failure(w, 503, "unavailable")
+				return
+			}
+			fn(w, r, a)
+		}))
+	}, readStore, key)
 	return mux
 }
 

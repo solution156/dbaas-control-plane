@@ -1,19 +1,23 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/solution156/dbaas-control-plane/internal/core"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/solution156/dbaas-control-plane/internal/core"
 )
+
+var errAuthUnavailable = errors.New("authentication service unavailable")
 
 // The map is site configuration, never discovery from the token's issuer. Each UI has its own issuer.
 type AKConfig struct {
@@ -26,6 +30,59 @@ type akIssuer struct {
 	client   string
 	verifier *oidc.IDTokenVerifier
 }
+
+type jwksOutcomeKey struct{}
+
+// jwksTransport validates only the required envelope. Signature verification
+// and JWK parsing remain the responsibility of the pinned OIDC library.
+type jwksTransport struct{ base http.RoundTripper }
+
+func (t jwksTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	if resp == nil {
+		return nil, errAuthUnavailable
+	}
+	if resp.StatusCode != http.StatusOK {
+		return resp, nil
+	}
+	if resp.Body == nil {
+		return nil, errAuthUnavailable
+	}
+	const maxJWKS = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJWKS+1))
+	_ = resp.Body.Close()
+	var document struct {
+		Keys json.RawMessage `json:"keys"`
+	}
+	var keys []json.RawMessage
+	if err != nil || len(body) > maxJWKS || json.Unmarshal(body, &document) != nil ||
+		json.Unmarshal(document.Keys, &keys) != nil || keys == nil {
+		return nil, errAuthUnavailable
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	return resp, nil
+}
+
+type authentikKeySet struct {
+	remote *oidc.RemoteKeySet
+}
+
+func (k authentikKeySet) VerifySignature(ctx context.Context, raw string) ([]byte, error) {
+	payload, err := k.remote.VerifySignature(ctx, raw)
+	// In pinned go-oidc v3.21.0, RemoteKeySet wraps all fetch failures with
+	// %w and returns an unwrapped error for a signature mismatch. Capture
+	// the distinction here, before IDTokenVerifier formats the error with %v.
+	// Only the synchronous verification call writes this request's outcome.
+	if unavailable, ok := ctx.Value(jwksOutcomeKey{}).(*bool); ok && errors.Unwrap(err) != nil {
+		*unavailable = true
+	}
+	return payload, err
+}
+
 type authentik struct {
 	issuers                              map[string]akIssuer
 	endpoint, reader, secret, aud, scope string
@@ -48,6 +105,12 @@ func NewAuthentik(ctx context.Context, client *http.Client, c AKConfig, aud, sec
 	h := *client
 	h.Timeout = 8 * time.Second
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	keyClient := h
+	baseTransport := h.Transport
+	if baseTransport == nil {
+		baseTransport = http.DefaultTransport
+	}
+	keyClient.Transport = jwksTransport{base: baseTransport}
 	a := &authentik{map[string]akIssuer{}, c.Endpoint, c.ResourceClient, secret, aud, c.Scope, &h}
 	seen := map[string]bool{}
 	for issuer, id := range c.Clients {
@@ -66,7 +129,9 @@ func NewAuthentik(ctx context.Context, client *http.Client, c AKConfig, aud, sec
 		if provider.Claims(&doc) != nil || httpsOrigin(doc.Keys) != origin || doc.Intro != c.Endpoint {
 			return nil, bad
 		}
-		a.issuers[issuer] = akIssuer{id, provider.VerifierContext(oidc.ClientContext(context.Background(), &h), &oidc.Config{ClientID: aud, SupportedSigningAlgs: []string{oidc.RS256}})}
+		keys := authentikKeySet{remote: oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), &keyClient), doc.Keys)}
+		verifier := oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: aud, SupportedSigningAlgs: []string{oidc.RS256}})
+		a.issuers[issuer] = akIssuer{id, verifier}
 	}
 	return a, nil
 }
@@ -89,37 +154,51 @@ func (a *authentik) Authenticate(ctx context.Context, raw string) (core.Actor, e
 	if !ok || c.Azp != i.client || c.Jti == "" || !slices.Contains(strings.Fields(c.Scope), a.scope) {
 		return deny, errToken
 	}
-	t, e := i.verifier.Verify(ctx, raw)
-	if e != nil || t.Subject == "" || len(t.Subject) > 255 || len(t.Audience) != 1 || t.Audience[0] != a.aud || t.IssuedAt.IsZero() || t.IssuedAt.After(time.Now().Add(time.Minute)) || !t.Expiry.After(t.IssuedAt) {
+	var jwksUnavailable bool
+	t, e := i.verifier.Verify(context.WithValue(ctx, jwksOutcomeKey{}, &jwksUnavailable), raw)
+	if e != nil {
+		if jwksUnavailable {
+			return deny, errAuthUnavailable
+		}
+		return deny, errToken
+	}
+	if t.Subject == "" || len(t.Subject) > 255 || len(t.Audience) != 1 || t.Audience[0] != a.aud || t.IssuedAt.IsZero() || t.IssuedAt.After(time.Now().Add(time.Minute)) || !t.Expiry.After(t.IssuedAt) {
 		return deny, errToken
 	}
 	req, e := http.NewRequestWithContext(ctx, "POST", a.endpoint, strings.NewReader(url.Values{"token": {raw}, "token_type_hint": {"access_token"}}.Encode()))
 	if e != nil {
-		return deny, errToken
+		return deny, errAuthUnavailable
 	}
 	req.SetBasicAuth(a.reader, a.secret)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, e := a.client.Do(req)
 	if e != nil {
-		return deny, errToken
+		return deny, errAuthUnavailable
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+		return deny, errAuthUnavailable
+	}
+	if resp.StatusCode != http.StatusOK {
 		return deny, errToken
 	}
 	body, e := io.ReadAll(io.LimitReader(resp.Body, 65537))
 	if e != nil || len(body) > 65536 {
-		return deny, errToken
+		return deny, errAuthUnavailable
 	}
 	var result struct {
-		Active               bool
+		Active               *bool
 		Client               string `json:"client_id"`
 		Scope, Iss, Sub, Jti string
 		Exp                  int64
 		Aud                  json.RawMessage
 	}
-	if json.Unmarshal(body, &result) != nil || !result.Active || result.Client != i.client || result.Iss != t.Issuer || result.Sub != t.Subject || result.Exp != t.Expiry.Unix() || time.Now().Unix() >= result.Exp || result.Jti != c.Jti || !slices.Contains(strings.Fields(result.Scope), a.scope) {
+	if e := json.Unmarshal(body, &result); e != nil || result.Active == nil {
+		return deny, errAuthUnavailable
+	}
+	if !*result.Active || result.Client != i.client || result.Iss != t.Issuer || result.Sub != t.Subject || result.Exp != t.Expiry.Unix() || time.Now().Unix() >= result.Exp || result.Jti != c.Jti || !slices.Contains(strings.Fields(result.Scope), a.scope) {
 		return deny, errToken
 	}
 	var single string

@@ -66,6 +66,9 @@ spec:
             - {name: DBAAS_TLS_KEY_FILE, value: /run/tls/tls.key}
             - {name: DBAAS_OIDC_ISSUER, value: {{ required "api.issuer required" $cfg.issuer | quote }}}
             - {name: DBAAS_OIDC_AUDIENCE, value: {{ required "api.audience required" $cfg.audience | quote }}}
+            {{- if $cfg.cursorSecret }}
+            - {name: DBAAS_CURSOR_KEY_FILE, value: /run/cursor/cursor-key}
+            {{- end }}
             {{- with $cfg.authentik }}
             - {name: DBAAS_TOKEN_PROFILE, value: authentik-introspect}
             - {name: DBAAS_AK_CONFIG, value: {{ required "supply authentik.config" .config | toJson | quote }}}
@@ -94,6 +97,9 @@ spec:
             - {name: db, mountPath: /run/db, readOnly: true}
             {{- if eq $part "api" }}
             - {name: tls, mountPath: /run/tls, readOnly: true}
+            {{- if $cfg.cursorSecret }}
+            - {name: cursor-key, mountPath: /run/cursor, readOnly: true}
+            {{- end }}
             {{- with $cfg.authentik }}
             - {name: introspect, mountPath: /run/introspect, readOnly: true}
             {{- end }}
@@ -113,6 +119,13 @@ spec:
         {{- end }}
         - name: tls
           secret: {secretName: {{ required "api.tlsSecret required" $cfg.tlsSecret | quote }}, defaultMode: 0440}
+        {{- with $cfg.cursorSecret }}
+        - name: cursor-key
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 288 # 0440
+            items: [{key: cursor-key, path: cursor-key}]
+        {{- end }}
         {{- if $cfg.oidcCASecret }}
         - name: oidc-ca
           secret: {secretName: {{ $cfg.oidcCASecret | quote }}, defaultMode: 0440}

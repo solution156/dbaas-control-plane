@@ -23,6 +23,20 @@ type Instance struct {
 	SQL         string     `json:"sql"`
 }
 
+const instanceReadSQL = `SELECT i.id, i.name, i.offering_code, coalesce(i.catalog_digest, i.revision),
+	r.phase, coalesce(p.phase, 'unassigned'), coalesce(o.runtime, 'unknown'), o.observed_at
+	FROM dbaas.instances i
+	JOIN dbaas.reservations r ON r.instance_id = i.id
+	LEFT JOIN dbaas.placements p ON p.instance_id = i.id AND p.phase <> 'retired'
+	LEFT JOIN LATERAL dbaas.placement_observation(p.id, p.remote_uid) o ON true`
+
+func scanInstance(row pgx.Row) (v Instance, err error) {
+	err = row.Scan(&v.ID, &v.Name, &v.Offering, &v.Revision, &v.Reservation,
+		&v.Placement, &v.Runtime, &v.ObservedAt)
+	v.SQL = "not_tested"
+	return v, err
+}
+
 func (s Store) GetInstance(ctx context.Context, a Actor, project, id string) (v Instance, err error) {
 	if !UUID.MatchString(project) || !UUID.MatchString(id) {
 		return v, ErrInvalid
@@ -32,11 +46,10 @@ func (s Store) GetInstance(ctx context.Context, a Actor, project, id string) (v 
 		return v, err
 	}
 	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `SELECT i.id,i.name,i.offering_code,i.revision,r.phase,coalesce(p.phase,'unassigned'),CASE WHEN o.state='blocked' OR o.observed_at IS NULL THEN 'unknown' WHEN o.observed_at < statement_timestamp()-interval '5 minutes' THEN 'stale' WHEN o.state='succeeded' AND o.generation>0 AND o.generation=o.observed_generation THEN 'operator_ready' WHEN o.generation IS NOT NULL THEN 'converging' ELSE 'unknown' END,o.observed_at FROM dbaas.instances i JOIN dbaas.reservations r ON r.instance_id=i.id LEFT JOIN dbaas.placements p ON p.instance_id=i.id AND p.phase<>'retired' LEFT JOIN LATERAL(SELECT state,observed_at,generation,observed_generation FROM dbaas.operations WHERE placement_id=p.id ORDER BY created_at DESC,id DESC LIMIT 1)o ON true WHERE i.project_id=$1 AND i.id=$2`, project, id).Scan(&v.ID, &v.Name, &v.Offering, &v.Revision, &v.Reservation, &v.Placement, &v.Runtime, &v.ObservedAt)
+	v, err = scanInstance(tx.QueryRow(ctx, instanceReadSQL+` WHERE i.project_id=$1 AND i.id=$2`, project, id))
 	if err != nil {
 		return Instance{}, notFound(err)
 	}
-	v.SQL = "not_tested"
 	return v, tx.Commit(ctx)
 }
 
@@ -52,7 +65,7 @@ func (s Store) Reconcile(ctx context.Context, a Actor, project, id, key string) 
 	defer tx.Rollback(ctx)
 	// Serialize replay and parallel reconciles per project; same namespace as the create lock.
 	var projectID string
-	err = tx.QueryRow(ctx, `SELECT id FROM dbaas.projects p WHERE id=$1 AND EXISTS(SELECT FROM dbaas.project_principals WHERE project_id=p.id AND can_provision) FOR UPDATE`, project).Scan(&projectID)
+	err = tx.QueryRow(ctx, `SELECT id::text FROM dbaas.lock_provision_project($1) AS locked(id) WHERE id IS NOT NULL`, project).Scan(&projectID)
 	if err != nil {
 		return op, notFound(err)
 	}

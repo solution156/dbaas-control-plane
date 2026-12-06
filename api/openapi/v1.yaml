@@ -6,6 +6,293 @@ info:
 security:
   - accessToken: []
 paths:
+  /v1/projects:
+    get:
+      operationId: listProjects
+      description: >-
+        Requires a verified Portal client enrolled for the exact issuer. Lists current memberships for the issuer and subject, including read-only memberships. Ordered by project UUID.
+      parameters:
+        - $ref: '#/components/parameters/ReadLimit'
+        - $ref: '#/components/parameters/ReadCursor'
+      responses:
+        '200':
+          description: Page of visible records
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectPage'}
+        '400': {$ref: '#/components/responses/ReadInvalidPage'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+  /v1/projects/{project}/package-versions:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listPublishedPackageVersions
+      description: >-
+        Requires an enrolled Portal client and current project membership. Lists published commercial versions in ascending code order.
+      parameters:
+        - $ref: '#/components/parameters/ReadLimit'
+        - $ref: '#/components/parameters/ReadCursor'
+      responses:
+        '200':
+          description: Page of visible records
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PackageVersionPage'}
+        '400': {$ref: '#/components/responses/ReadInvalidPage'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+  /v1/projects/{project}/registrations:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listProjectRegistrations
+      description: >-
+        Requires an enrolled Portal client and current project membership. Lists registrations and their entitlements in ascending package version code order, including registrations for retired versions.
+      parameters:
+        - $ref: '#/components/parameters/ReadLimit'
+        - $ref: '#/components/parameters/ReadCursor'
+        - $ref: '#/components/parameters/RegistrationStatus'
+      responses:
+        '200':
+          description: Page of visible records
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationPage'}
+        '400': {$ref: '#/components/responses/ReadInvalidPage'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+  /v1/admin/projects:
+    get:
+      operationId: listReviewProjects
+      description: >-
+        Requires an enrolled Admin client. Lists only projects with a current reviewer grant for the exact issuer, subject and client. Ordered by project UUID.
+      parameters:
+        - $ref: '#/components/parameters/ReadLimit'
+        - $ref: '#/components/parameters/ReadCursor'
+      responses:
+        '200':
+          description: Page of visible records
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReviewProjectPage'}
+        '400': {$ref: '#/components/responses/ReadInvalidPage'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+  /v1/admin/projects/{project}/registrations:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listReviewRegistrations
+      description: >-
+        Requires an enrolled Admin client and a current reviewer grant for this project and exact issuer, subject and client. Ordered by package version code.
+      parameters:
+        - $ref: '#/components/parameters/ReadLimit'
+        - $ref: '#/components/parameters/ReadCursor'
+        - $ref: '#/components/parameters/RegistrationStatus'
+      responses:
+        '200':
+          description: Page of visible records
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationPage'}
+        '400': {$ref: '#/components/responses/ReadInvalidPage'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+  /v1/admin/projects/{project}/registrations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/RegistrationID'
+    get:
+      operationId: getReviewRegistration
+      description: >-
+        Requires a current reviewer grant for this project and an enrolled Admin client. Use the decision request path without /decision to read back the current registration after losing a decision response.
+      responses:
+        '200':
+          description: The visible record
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Registration'}
+        '400': {$ref: '#/components/responses/ReadInvalidRequest'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+  /v1/admin/package-versions:
+    get:
+      operationId: listAdminPackageVersions
+      description: >-
+        Requires an enrolled Admin client and an explicit current publisher grant for the exact issuer, subject and client. Lists the commercial versions the publisher can manage, including versions published by peers. Ordered by package version code.
+      parameters:
+        - $ref: '#/components/parameters/ReadLimit'
+        - $ref: '#/components/parameters/ReadCursor'
+        - $ref: '#/components/parameters/PackageVersionStatus'
+      responses:
+        '200':
+          description: Page of visible records
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PackageVersionPage'}
+        '400': {$ref: '#/components/responses/ReadInvalidPage'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+  /v1/admin/package-versions/{code}:
+    parameters:
+      - $ref: '#/components/parameters/PackageVersionCode'
+    get:
+      operationId: getAdminPackageVersion
+      description: >-
+        Requires an enrolled Admin client and a current publisher grant. Reads the exact commercial version, including its current retirement state. Use the same URL as the original PUT to recover after a lost publication response.
+      responses:
+        '200':
+          description: The visible record
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PackageVersion'}
+        '400': {$ref: '#/components/responses/ReadInvalidRequest'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+    put:
+      operationId: publishPackageVersion
+      description: Requires an enrolled Admin issuer and client and an explicit publisher grant for the verified subject. The code, Catalog profile, terms, price and limit are immutable. JSON rejects unknown and duplicate fields. Use GET on this URL after losing the response, or replay the same PUT with identical intent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublishPackageVersion'}
+      responses:
+        '200':
+          description: Identical publication replay
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PackageVersion'}
+        '201':
+          description: Published
+          headers:
+            Location:
+              description: Relative URL of the exact GET readback resource.
+              schema: {type: string, format: uri-reference}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PackageVersion'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/admin/package-versions/{code}/retirement:
+    parameters:
+      - $ref: '#/components/parameters/PackageVersionCode'
+    put:
+      operationId: retirePackageVersion
+      description: Requires a publisher grant and an empty body. Closes new registrations while keeping existing registrations and entitlements. A retry returns the original retirement timestamp.
+      responses:
+        '200':
+          description: Retired
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PackageVersion'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/projects/{project}/package-versions/{code}/registration:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/PackageVersionCode'
+    get:
+      operationId: getProjectRegistration
+      description: >-
+        Requires an enrolled Portal client and current project membership. Reads the exact registration and its entitlement, including after package retirement. Use the same URL as the original PUT to recover after a lost registration response.
+      responses:
+        '200':
+          description: The visible record
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Registration'}
+        '400': {$ref: '#/components/responses/ReadInvalidRequest'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
+    put:
+      operationId: registerPackageVersion
+      description: Requires an enrolled Portal issuer and client, project membership with can_provision, and an empty body. Each project can register once for an exact version. Use GET on this URL after losing the response, or replay the same PUT.
+      responses:
+        '200':
+          description: Existing registration and its current state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Registration'}
+        '201':
+          description: Registration submitted
+          headers:
+            Location:
+              description: Relative URL of the exact GET readback resource.
+              schema: {type: string, format: uri-reference}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Registration'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/admin/projects/{project}/registrations/{id}/decision:
+    parameters:
+      - $ref: '#/components/parameters/Project'
+      - $ref: '#/components/parameters/RegistrationID'
+    put:
+      operationId: decideRegistration
+      description: Requires an enrolled Admin issuer and client and an explicit reviewer grant for this project and verified subject. Approval activates the entitlement. JSON rejects unknown and duplicate fields. Read the registration at the same path without /decision after losing the response, or replay the same decision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [approve, reject]}
+      responses:
+        '200':
+          description: Decision recorded or identical decision replayed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Registration'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
   /v1/projects/{project}/offerings:
     parameters:
     - $ref: '#/components/parameters/Project'
@@ -13,7 +300,7 @@ paths:
       operationId: listOfferings
       responses:
         '200':
-          description: Entitled published revisions
+          description: Enabled legacy revisions granted to the project
           content:
             application/json:
               schema:
@@ -40,7 +327,7 @@ paths:
       operationId: enableOffering
       responses:
         '204':
-          description: Admin client and project-scoped publisher grant required. Idempotent.
+          description: Enables a legacy revision. Requires the scoped Catalog admin grant. Idempotent.
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -55,6 +342,7 @@ paths:
     - $ref: '#/components/parameters/InstanceID'
     get:
       operationId: getConnection
+      description: Returns an attested descriptor when the latest operation has trusted enqueue order, a matching UID, and a successful observation within five minutes. An authorized request returns 409 while these conditions are unmet or the descriptor is pending.
       responses:
         '200':
           description: Serving UID attested by the operator; broker authorizes retrieval
@@ -76,8 +364,28 @@ paths:
   /v1/projects/{project}/instances:
     parameters:
       - $ref: '#/components/parameters/Project'
+    get:
+      operationId: listProjectInstances
+      description: >-
+        Requires an enrolled Portal client and current project membership. Lists instance status in ascending instance UUID order. Operator convergence is separate from SQL connectivity, which this view has not tested.
+      parameters:
+        - $ref: '#/components/parameters/ReadLimit'
+        - $ref: '#/components/parameters/ReadCursor'
+      responses:
+        '200':
+          description: Page of visible records
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InstancePage'}
+        '400': {$ref: '#/components/responses/ReadInvalidPage'}
+        '401': {$ref: '#/components/responses/ReadUnauthorized'}
+        '404': {$ref: '#/components/responses/ReadNotFound'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
     post:
       operationId: createInstance
+      description: A commercial offering selects an exact package version. Requires the enrolled Portal client, provisioning membership, an active entitlement, and capacity at the package, project and tenant levels. Authorized replays return the original operation before quota checks. After losing the response, replay the same project, actor, Idempotency-Key and payload, then read the returned operation and instance.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -169,15 +477,113 @@ paths:
         '503': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
-    accessToken: {type: http, scheme: bearer, bearerFormat: JWT}
+    accessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: A rejected token returns 401. If signing keys needed to verify the token or the Authentik introspection service are unavailable, the request returns 503 with code unavailable. Clients can retry without prompting the user to sign in again.
+  headers:
+    NoStore:
+      schema: {type: string, const: no-store}
   parameters:
     InstanceID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    PackageVersionCode:
+      name: code
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}@[1-9][0-9]{0,8}$'}
     Project:
       name: project
       in: path
       required: true
       schema: {type: string, format: uuid}
+    RegistrationID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    ReadLimit:
+      name: limit
+      in: query
+      description: Page size as a decimal integer. Use the same effective value when following a cursor.
+      schema: {type: integer, minimum: 1, maximum: 25, default: 20}
+    ReadCursor:
+      name: cursor
+      in: query
+      description: >-
+        Opaque signed cursor returned as nextCursor. Use it with the same route, authenticated issuer,
+        subject and client, project, filter and effective limit. Authorization is checked again for
+        every request. Pages read current data, so changed grants and row status affect later pages.
+        Cursors have no time expiry. Start again without a cursor after signing key rotation. The encoded query is capped at
+        2048 bytes. Each supported query parameter may appear once.
+      schema: {type: string, minLength: 1, maxLength: 160}
+    RegistrationStatus:
+      name: status
+      in: query
+      schema: {type: string, enum: [all, pending, approved, rejected], default: all}
+    PackageVersionStatus:
+      name: status
+      in: query
+      schema: {type: string, enum: [all, published, retired], default: all}
   responses:
+    ReadInvalidPage:
+      description: Malformed path or query, or a malformed, modified or mismatched cursor.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: {type: string, enum: [invalid_request, invalid_cursor]}
+    ReadInvalidRequest:
+      description: Malformed path or unexpected query parameters.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: {type: string, const: invalid_request}
+    ReadUnauthorized:
+      description: Missing or invalid access token.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        WWW-Authenticate:
+          schema: {type: string, const: 'Bearer realm="dbaas"'}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: {type: string, const: unauthorized}
+    ReadNotFound:
+      description: The authenticated client, scope or requested resource is unavailable to the caller. After a lost write response, access may have changed.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: {type: string, const: not_found}
+    ReadUnavailable:
+      description: A read dependency, JWT signing key fetch, token introspection, or cursor signing key configuration is unavailable.
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: {type: string, const: unavailable}
     Error:
       description: Request rejected or service unavailable
       content:
@@ -188,6 +594,161 @@ components:
             properties:
               code: {type: string}
   schemas:
+    Project:
+      type: object
+      additionalProperties: false
+      required: [id, canProvision]
+      properties:
+        id: {type: string, format: uuid}
+        canProvision: {type: boolean}
+    ReviewProject:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: {type: string, format: uuid}
+    ProjectPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 25
+          items: {$ref: '#/components/schemas/Project'}
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 160
+          description: Cursor for the next page, or null at the end of the collection.
+    ReviewProjectPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 25
+          items: {$ref: '#/components/schemas/ReviewProject'}
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 160
+          description: Cursor for the next page, or null at the end of the collection.
+    PackageVersionPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 25
+          items: {$ref: '#/components/schemas/PackageVersion'}
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 160
+          description: Cursor for the next page, or null at the end of the collection.
+    RegistrationPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 25
+          items: {$ref: '#/components/schemas/Registration'}
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 160
+          description: Cursor for the next page, or null at the end of the collection.
+    InstancePage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 25
+          items: {$ref: '#/components/schemas/Instance'}
+        nextCursor:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 160
+          description: Cursor for the next page, or null at the end of the collection.
+    CatalogProfile:
+      type: object
+      additionalProperties: false
+      required: [code, digest]
+      properties:
+        code: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}@[1-9][0-9]{0,8}$'}
+        digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+    PackagePrice:
+      type: object
+      additionalProperties: false
+      required: [amount, currency, unit]
+      properties:
+        amount: {type: string, pattern: '^[0-9]{1,12}([.][0-9]{1,6})?$'}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        unit: {type: string, description: Nonblank and at most 64 UTF-8 bytes.}
+    PublishPackageVersion:
+      type: object
+      additionalProperties: false
+      required: [profile, terms, instanceLimit]
+      properties:
+        profile: {$ref: '#/components/schemas/CatalogProfile'}
+        terms: {type: string, description: Nonblank and at most 4096 UTF-8 bytes.}
+        instanceLimit: {type: integer, minimum: 1, maximum: 2147483647}
+        price:
+          anyOf:
+            - $ref: '#/components/schemas/PackagePrice'
+            - type: 'null'
+    PackageVersion:
+      type: object
+      additionalProperties: false
+      required: [code, profile, terms, instanceLimit, price, status, publishedAt, retiredAt]
+      properties:
+        code: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}@[1-9][0-9]{0,8}$'}
+        profile: {$ref: '#/components/schemas/CatalogProfile'}
+        terms: {type: string}
+        instanceLimit: {type: integer, minimum: 1, maximum: 2147483647}
+        price:
+          anyOf:
+            - $ref: '#/components/schemas/PackagePrice'
+            - type: 'null'
+        status: {type: string, enum: [published, retired]}
+        publishedAt: {type: string, format: date-time}
+        retiredAt: {type: [string, 'null'], format: date-time}
+    Entitlement:
+      type: object
+      additionalProperties: false
+      required: [id, activatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        activatedAt: {type: string, format: date-time}
+    Registration:
+      type: object
+      additionalProperties: false
+      required: [id, projectId, packageVersionCode, profile, terms, instanceLimit, price, status, requestedAt, decidedAt, entitlement]
+      properties:
+        id: {type: string, format: uuid}
+        projectId: {type: string, format: uuid}
+        packageVersionCode: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}@[1-9][0-9]{0,8}$'}
+        profile: {$ref: '#/components/schemas/CatalogProfile'}
+        terms: {type: string}
+        instanceLimit: {type: integer, minimum: 1, maximum: 2147483647}
+        price:
+          anyOf:
+            - $ref: '#/components/schemas/PackagePrice'
+            - type: 'null'
+        status: {type: string, enum: [pending, approved, rejected]}
+        requestedAt: {type: string, format: date-time}
+        decidedAt: {type: [string, 'null'], format: date-time}
+        entitlement:
+          anyOf:
+            - $ref: '#/components/schemas/Entitlement'
+            - type: 'null'
     Offering:
       type: object
       required: [code, engine, version, revision]
@@ -207,6 +768,7 @@ components:
         caRef: {type: string, format: uuid}
     Instance:
       type: object
+      additionalProperties: false
       required: [id, name, offering, revision, reservation, placement, runtime, sql]
       properties:
         id: {type: string, format: uuid}
@@ -215,7 +777,10 @@ components:
         revision: {type: string, pattern: '^[0-9a-f]{64}$'}
         reservation: {type: string, enum: [held, used, released]}
         placement: {type: string, enum: [assigned, serving, unassigned]}
-        runtime: {type: string, enum: [unknown, stale, operator_ready, converging]}
+        runtime:
+          type: string
+          enum: [unknown, stale, operator_ready, converging]
+          description: Unknown includes placements whose latest operation cannot be determined from historical enqueue data.
         observedAt: {type: string, format: date-time}
         sql: {const: not_tested}
     Operation:

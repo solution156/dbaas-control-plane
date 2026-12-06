@@ -33,7 +33,9 @@ for ((i=0;i<60;i++)); do
 done
 psql_test() { docker exec -i "$id" psql -X -v ON_ERROR_STOP=1 -U postgres "$@"; }
 [[ $(psql_test -Atqc 'SHOW server_version_num') == 17???? ]]
-psql_test -c 'CREATE ROLE dbaas_api LOGIN' -c 'CREATE ROLE dbaas_worker LOGIN' -c 'CREATE DATABASE wp2_fresh' -c 'CREATE DATABASE wp2_upgrade' >/dev/null
+psql_test -c 'CREATE ROLE dbaas_api LOGIN' -c 'CREATE ROLE dbaas_worker LOGIN' \
+  -c 'CREATE ROLE dbaas_catalog_importer LOGIN' -c 'CREATE ROLE dbaas_backup_writer NOLOGIN' \
+  -c 'CREATE ROLE dbaas_restore_operator NOLOGIN' -c 'CREATE DATABASE wp2_fresh' -c 'CREATE DATABASE wp2_upgrade' >/dev/null
 for db in wp2_fresh wp2_upgrade; do
   psql_test -d "$db" < migrations/001_foundation.sql >/dev/null
   if [[ $db != wp2_fresh ]]; then psql_test -d "$db" < tests/fixtures/seed.sql >/dev/null; fi
@@ -55,15 +57,10 @@ for db in wp2_fresh wp2_upgrade; do
   else
     psql_test -d "$db" -v wp2_seed=true < tests/fixtures/seed.sql >/dev/null
   fi
-done
-printf '%s\n' 'Schema: clean install and populated 001 upgrade checked on disposable PostgreSQL 17'
-if [[ ${1:-} == --schema-only ]]; then exit 0; fi
-# Synthetic OS-local identities; no site connection, passwords or TCP listeners.
-for db in wp2_fresh wp2_upgrade; do
   psql_test -d "$db" < migrations/003_catalog_access.sql >/dev/null
-  if [[ $db == wp2_upgrade ]]; then
-    psql_test -d "$db" < tests/fixtures/connection-contract.sql >/dev/null
-  else
+  psql_test -d "$db" < migrations/004_supervised_recovery.sql >/dev/null
+  psql_test -d "$db" < migrations/005_catalog_revisions.sql >/dev/null
+  if [[ $db == wp2_fresh ]]; then
     # Optional local catalog artifact for the disposable fresh-install matrix only.
     spec='{"x-dbaas-tls":"instance-v1","componentSpecs":[{"name":"postgresql"}]}'
     if [[ -n ${DBAAS_FIXTURE_SPEC_FILE:-} ]]; then spec=$(<"$DBAAS_FIXTURE_SPEC_FILE"); fi
@@ -75,6 +72,22 @@ for db in wp2_fresh wp2_upgrade; do
     psql_test -d "$db" < tests/fixtures/catalog-published.sql >/dev/null
   fi
   psql_test -d "$db" < tests/fixtures/http-project.sql >/dev/null
+  psql_test -d "$db" < migrations/006_commercial_packages.sql >/dev/null
+  [[ $(psql_test -d "$db" -Atqc "SELECT count(*)=0 FROM dbaas.package_versions") == t ]]
+  for migration in migrations/*.sql; do
+    if [[ "$migration" > migrations/006_commercial_packages.sql ]]; then
+      psql_test -d "$db" < "$migration" >/dev/null
+    fi
+  done
+  if [[ $db == wp2_upgrade ]]; then
+    psql_test -d "$db" < tests/fixtures/verify-legacy.sql >/dev/null
+    psql_test -d "$db" < tests/fixtures/connection-contract.sql >/dev/null
+  fi
+done
+printf '%s\n' 'Schema: all migrations checked on fresh and populated upgrade databases on PostgreSQL 17'
+if [[ ${1:-} == --schema-only ]]; then exit 0; fi
+# Synthetic OS-local identities; no site connection, passwords or TCP listeners.
+for db in wp2_fresh wp2_upgrade; do
   printf 'MATRIX %s\n' "$db"
   DBAAS_TEST_VARIANT="$db" \
   DBAAS_TEST_API_DSN="postgres:///$db?host=$socket&user=dbaas_api&sslmode=disable" \

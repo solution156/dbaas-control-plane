@@ -1,12 +1,26 @@
 -- Run as schema owner ONLY after independent SQL/TLS evidence and broker ACL verification.
 -- Descriptor stores opaque references, never a password, token, kube Secret or URI.
-BEGIN;
+BEGIN ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout='5s';
 CREATE TEMP TABLE expected ON COMMIT DROP AS SELECT :'project_id'::uuid AS project_id,:'instance_id'::uuid AS instance_id,:'placement_id'::uuid AS placement_id,:'remote_uid'::text AS uid;
-DO $$ DECLARE target dbaas.placements; BEGIN
- SELECT p.* INTO STRICT target FROM dbaas.placements p JOIN pg_temp.expected e ON (p.id,p.project_id,p.instance_id,p.remote_uid)=(e.placement_id,e.project_id,e.instance_id,e.uid) WHERE phase IN ('assigned','serving') FOR UPDATE OF p;
- IF (SELECT state='succeeded' AND remote_uid=target.remote_uid AND observed_at>=now()-interval '5 minutes' FROM dbaas.operations WHERE placement_id=target.id ORDER BY created_at DESC,id DESC LIMIT 1) IS NOT TRUE THEN RAISE EXCEPTION 'placement not ready for owner attestation'; END IF;
- UPDATE dbaas.placements SET phase='serving' WHERE id=target.id;
+DO $$
+DECLARE
+    target dbaas.placements;
+BEGIN
+    -- Match the enqueue lock order and keep new operations out until commit.
+    PERFORM 1 FROM dbaas.instances i JOIN pg_temp.expected e
+      ON (i.id, i.project_id) = (e.instance_id, e.project_id)
+      FOR NO KEY UPDATE OF i;
+    SELECT p.* INTO STRICT target FROM dbaas.placements p JOIN pg_temp.expected e
+      ON (p.id, p.project_id, p.instance_id, p.remote_uid) = (e.placement_id, e.project_id, e.instance_id, e.uid)
+      WHERE p.phase IN ('assigned', 'serving') FOR NO KEY UPDATE OF p;
+
+    -- Workers can hold operation locks before updating the placement. Read
+    -- committed state after both locks without waiting for any operation lock.
+    IF (SELECT ready FROM dbaas.placement_observation(target.id, target.remote_uid, clock_timestamp())) IS NOT TRUE THEN
+        RAISE EXCEPTION 'placement not ready for owner attestation';
+    END IF;
+    UPDATE dbaas.placements SET phase='serving' WHERE id=target.id;
 END $$;
 INSERT INTO dbaas.connection_descriptors SELECT placement_id,uid,:'verified_hostname',:'verified_port'::integer,:'broker_ref'::uuid,:'ca_ref'::uuid FROM pg_temp.expected;
 INSERT INTO dbaas.access_audit(project_id,issuer,subject,action,resource) SELECT project_id,'database-role',session_user,'attest_connection',instance_id::text FROM pg_temp.expected;

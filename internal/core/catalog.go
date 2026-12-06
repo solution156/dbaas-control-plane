@@ -32,7 +32,7 @@ func (s Store) Offerings(ctx context.Context, a Actor, p string) ([]Offering, er
 	if !member {
 		return nil, ErrNotFound
 	}
-	rows, err := tx.Query(ctx, `SELECT code,engine,engine_version,dbaas.revision_key(code,engine,engine_version,spec) FROM dbaas.offerings o JOIN dbaas.project_offerings g ON o.code=g.offering_code WHERE g.project_id=$1 AND enabled ORDER BY code`, p)
+	rows, err := tx.Query(ctx, `SELECT code,engine,engine_version,coalesce(o.catalog_digest,dbaas.revision_key(code,engine,engine_version,spec)) FROM dbaas.offerings o JOIN dbaas.project_offerings g ON o.code=g.offering_code WHERE g.project_id=$1 AND o.kind='legacy' AND enabled ORDER BY code`, p)
 	if err != nil {
 		return nil, err
 	}

@@ -71,7 +71,10 @@ func run(ctx context.Context) error {
 	if cert == "" || key == "" {
 		return errors.New("API TLS certificate and key are required")
 	}
-	srv := &http.Server{Addr: ":8443", Handler: httpapi.New(core.Store{DB: db}, auth, db.Ping), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 24 << 10}
+	// A missing or invalid key disables only the DB-03 read routes.
+	cursorKey, _ := platform.ReadValue(os.Getenv("DBAAS_CURSOR_KEY_FILE"))
+	handler := httpapi.NewWithCursorKey(core.Store{DB: db}, auth, db.Ping, cursorKey)
+	srv := &http.Server{Addr: ":8443", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 24 << 10}
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServeTLS(cert, key) }()
 	select {
