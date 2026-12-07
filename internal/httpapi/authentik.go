@@ -135,6 +135,17 @@ func NewAuthentik(ctx context.Context, client *http.Client, c AKConfig, aud, sec
 	}
 	return a, nil
 }
+
+// Accept the resource alone or exactly the resource and the initiating OIDC
+// client. Extra, repeated or unrelated audiences fail.
+func authentikAudienceOK(values []string, resource, client string) bool {
+	if len(values) == 1 {
+		return values[0] == resource
+	}
+	return len(values) == 2 && resource != client &&
+		slices.Contains(values, resource) && slices.Contains(values, client)
+}
+
 func (a *authentik) Authenticate(ctx context.Context, raw string) (core.Actor, error) {
 	deny := core.Actor{}
 	p := strings.Split(raw, ".")
@@ -162,7 +173,7 @@ func (a *authentik) Authenticate(ctx context.Context, raw string) (core.Actor, e
 		}
 		return deny, errToken
 	}
-	if t.Subject == "" || len(t.Subject) > 255 || len(t.Audience) != 1 || t.Audience[0] != a.aud || t.IssuedAt.IsZero() || t.IssuedAt.After(time.Now().Add(time.Minute)) || !t.Expiry.After(t.IssuedAt) {
+	if t.Subject == "" || len(t.Subject) > 255 || !authentikAudienceOK(t.Audience, a.aud, i.client) || t.IssuedAt.IsZero() || t.IssuedAt.After(time.Now().Add(time.Minute)) || !t.Expiry.After(t.IssuedAt) {
 		return deny, errToken
 	}
 	req, e := http.NewRequestWithContext(ctx, "POST", a.endpoint, strings.NewReader(url.Values{"token": {raw}, "token_type_hint": {"access_token"}}.Encode()))
@@ -203,7 +214,12 @@ func (a *authentik) Authenticate(ctx context.Context, raw string) (core.Actor, e
 	}
 	var single string
 	var list []string
-	if (json.Unmarshal(result.Aud, &single) != nil || single != a.aud) && (json.Unmarshal(result.Aud, &list) != nil || len(list) != 1 || list[0] != a.aud) {
+	if json.Unmarshal(result.Aud, &single) == nil {
+		list = []string{single}
+	} else if json.Unmarshal(result.Aud, &list) != nil {
+		return deny, errToken
+	}
+	if !authentikAudienceOK(list, a.aud, i.client) || len(list) != len(t.Audience) {
 		return deny, errToken
 	}
 	return core.Actor{Issuer: t.Issuer, Subject: t.Subject, ClientID: i.client}, nil

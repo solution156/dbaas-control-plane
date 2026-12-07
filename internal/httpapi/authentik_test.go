@@ -60,17 +60,39 @@ func TestAuthentikExactAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	signer, _ := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k"))
-	for _, name := range []string{"portal", "admin", "inactive-id", "wrong-client", "wrong-aud", "wrong-iss", "scope", "expired", "jti", "sub", "redirect", "outage", "refresh"} {
+	for _, name := range []string{"portal", "admin", "inactive-id", "wrong-client", "wrong-aud", "wrong-iss", "scope", "expired", "jti", "sub", "redirect", "outage", "refresh", "multi-aud", "multi-aud-admin", "multi-wrong-client", "multi-extra", "multi-missing-api", "multi-missing-client", "multi-response-mismatch", "multi-response-duplicate", "multi-response-extra", "multi-response-wrong-client", "multi-duplicate-signed"} {
 		t.Run(name, func(t *testing.T) {
 			client := "portal"
-			if name == "admin" {
-				client = name
+			if name == "admin" || name == "multi-aud-admin" {
+				client = "admin"
 			}
 			now := time.Now().Unix()
 			c := map[string]any{"iss": base + "/" + client + "/", "sub": "member", "aud": "db-api", "azp": client, "exp": now + 60, "iat": now, "jti": "j", "uid": "access", "scope": "openid dbaas"}
 			info = map[string]any{"active": true, "client_id": client, "sub": "member", "iss": c["iss"], "aud": "db-api", "exp": c["exp"], "jti": "j", "scope": "openid dbaas"}
 			fault = name
+			if len(name) >= 6 && name[:6] == "multi-" {
+				c["aud"] = []string{"db-api", client}
+				info["aud"] = []string{client, "db-api"}
+			}
 			switch name {
+			case "multi-wrong-client":
+				c["aud"] = []string{"db-api", "admin"}
+			case "multi-extra":
+				c["aud"] = []string{"db-api", client, "other"}
+			case "multi-missing-api":
+				c["aud"] = []string{client, "other"}
+			case "multi-missing-client":
+				c["aud"] = []string{"db-api", "other"}
+			case "multi-response-mismatch":
+				info["aud"] = "db-api"
+			case "multi-response-duplicate":
+				info["aud"] = []string{"db-api", "db-api"}
+			case "multi-response-extra":
+				info["aud"] = []string{"db-api", client, "other"}
+			case "multi-response-wrong-client":
+				info["aud"] = []string{"db-api", "admin"}
+			case "multi-duplicate-signed":
+				c["aud"] = []string{"db-api", "db-api"}
 			case "inactive-id":
 				info["active"] = false
 			case "wrong-client":
@@ -96,7 +118,7 @@ func TestAuthentikExactAccess(t *testing.T) {
 			}
 			before := count.Load()
 			ac, err := a.Authenticate(t.Context(), raw)
-			pass := name == "admin" || name == "portal"
+			pass := name == "admin" || name == "portal" || name == "multi-aud" || name == "multi-aud-admin"
 			if (err == nil) != pass || pass && (ac.Subject != "member" || ac.ClientID != client || count.Load() != before+1) {
 				t.Fatal("unexpected auth decision", err)
 			}
