@@ -1,7 +1,13 @@
--- Run as schema owner ONLY after independent SQL/TLS evidence and broker ACL verification.
+-- Historical 001–008 workflow only. On 009 use cmd/connection-probe.
 -- Descriptor stores opaque references, never a password, token, kube Secret or URI.
 BEGIN ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout='5s';
+DO $$
+BEGIN
+    IF to_regclass('dbaas.connection_bindings') IS NOT NULL THEN
+        RAISE EXCEPTION 'legacy attestation is disabled; use connection-probe';
+    END IF;
+END $$;
 CREATE TEMP TABLE expected ON COMMIT DROP AS SELECT :'project_id'::uuid AS project_id,:'instance_id'::uuid AS instance_id,:'placement_id'::uuid AS placement_id,:'remote_uid'::text AS uid;
 DO $$
 DECLARE

@@ -76,12 +76,15 @@ for db in wp2_fresh wp2_upgrade; do
   [[ $(psql_test -d "$db" -Atqc "SELECT count(*)=0 FROM dbaas.package_versions") == t ]]
   for migration in migrations/*.sql; do
     if [[ "$migration" > migrations/006_commercial_packages.sql ]]; then
+      if [[ $db == wp2_upgrade && "$migration" == migrations/009_* ]]; then
+        psql_test -d "$db" -v wp2_keep_connection_fixture=1 < tests/fixtures/connection-contract.sql >/dev/null
+      fi
       psql_test -d "$db" < "$migration" >/dev/null
     fi
   done
   if [[ $db == wp2_upgrade ]]; then
     psql_test -d "$db" < tests/fixtures/verify-legacy.sql >/dev/null
-    psql_test -d "$db" < tests/fixtures/connection-contract.sql >/dev/null
+    psql_test -d "$db" < tests/fixtures/connection-proof-upgrade.sql >/dev/null
   fi
 done
 printf '%s\n' 'Schema: all migrations checked on fresh and populated upgrade databases on PostgreSQL 17'

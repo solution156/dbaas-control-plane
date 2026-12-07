@@ -342,11 +342,11 @@ paths:
     - $ref: '#/components/parameters/InstanceID'
     get:
       operationId: getConnection
-      description: Returns an attested descriptor when the latest operation has trusted enqueue order, a matching UID, and a successful observation within five minutes. An authorized request returns 409 while these conditions are unmet or the descriptor is pending.
+      description: Returns a descriptor only with a current owner-enrolled binding, unexpired SQL/TLS evidence, and a fresh trusted observation of the matching UID and generation. An authorized request returns 409 while the connection is pending.
       responses:
         '200':
-          description: Serving UID attested by the operator; broker authorizes retrieval
-            separately.
+          description: Serving endpoint verified by a scoped application probe. The broker
+            authorizes credential retrieval separately.
           content:
             application/json:
               schema:

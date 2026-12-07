@@ -70,17 +70,18 @@ legacy đang bật. Các offering được chèn trực tiếp sau 006 mặc đ�
 
 ### API đọc theo vai trò
 
-Áp dụng [migration 007](migrations/007_scoped_reads.sql) và
-[migration 008](migrations/008_operation_enqueue_order.sql) trước khi khởi động
-bản API này. Migration 008 giữ thứ tự hiển thị theo timestamp và ID cho các
-operation đã lưu. Các placement có nhiều operation trước 008 sẽ hiển thị
+Áp dụng [migration 007](migrations/007_scoped_reads.sql),
+[migration 008](migrations/008_operation_enqueue_order.sql) và
+[migration 009](migrations/009_connection_proofs.sql) cho ứng viên kiểm thử local.
+Migration 008 giữ thứ tự hiển thị theo timestamp và ID cho các operation đã lưu. Các placement có nhiều operation trước 008 sẽ hiển thị
 runtime `unknown` và tạm thời giữ lại connection descriptor đã có. Một lần
 reconcile hợp lệ được enqueue sau 008 cần hoàn thành với đúng UID và quan sát
 mới để khôi phục readiness. Migration không tự enqueue reconcile. Một operation
-lịch sử duy nhất giữ trạng thái đã được chứng minh. API và script
-[`attest-connection.sql`](scripts/attest-connection.sql) yêu cầu operation mới
-nhất có thứ tự tin cậy, thành công với đúng UID và được quan sát trong 5 phút
-để cấp descriptor. Khi chưa có quan sát mới, yêu cầu connection có thể trả `409`.
+lịch sử duy nhất giữ trạng thái quan sát của nó. Migration 009 giữ descriptor
+cũ cho kiểm tra restore. API trả `409` cho người có quyền đọc khi chưa có bằng
+chứng SQL/TLS còn hạn, binding hiện hành hoặc quan sát đúng UID và generation.
+Xem [quy trình kiểm thử connection proof](docs/connection-proof.md) và điều
+kiện owner cần đáp ứng trước khi chuyển đổi môi trường thật.
 
 API trả `503 unavailable` nếu không tải được bộ khóa cần xác minh chữ ký JWT
 hoặc nếu endpoint introspection báo lỗi dịch vụ, từ chối resource credential,
