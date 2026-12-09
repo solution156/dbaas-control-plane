@@ -2,18 +2,26 @@
 {{- if not (regexMatch `^[a-z0-9][a-z0-9.:-]*/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$` $image) -}}
 {{- fail "image must be registry/repository@sha256:<64 lowercase hex>" -}}
 {{- end -}}
-{{- $workerNS := required "specify workload namespaces for this worker" .Values.worker.namespaces -}}
-{{- $cluster := required "worker.clusterId is required" .Values.worker.clusterId -}}
+{{- if not (kindIs "bool" .Values.worker.enabled) -}}{{- fail "worker.enabled must be boolean" -}}{{- end -}}
+{{- $workerNS := list -}}
+{{- $cluster := "" -}}
+{{- $apiDB := required "api.dbSecret required" .Values.api.dbSecret -}}
+{{- if .Values.worker.enabled -}}
+{{- $workerNS = required "specify workload namespaces for this worker" .Values.worker.namespaces -}}
+{{- $cluster = required "worker.clusterId is required" .Values.worker.clusterId -}}
 {{- if not (regexMatch `^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$` $cluster) -}}
 {{- fail "worker.clusterId must be a lowercase UUID" -}}
 {{- end -}}
-{{- if eq (required "api.dbSecret required" .Values.api.dbSecret) (required "worker.dbSecret required" .Values.worker.dbSecret) -}}
+{{- if eq $apiDB (required "worker.dbSecret required" .Values.worker.dbSecret) -}}
 {{- fail "API and worker must use distinct DB Secrets" -}}
+{{- end -}}
 {{- end -}}
 {{- $root := . -}}
 {{- $name := .Release.Name -}}
 {{- if gt (len $name) 45 -}}{{- fail "Helm release name must not exceed 45 characters" -}}{{- end -}}
-{{- range $part := list "api" "worker" }}
+{{- $parts := list "api" -}}
+{{- if .Values.worker.enabled -}}{{- $parts = append $parts "worker" -}}{{- end -}}
+{{- range $part := $parts }}
 {{- $cfg := index $root.Values $part }}
 ---
 apiVersion: v1

@@ -53,7 +53,8 @@ func (s Store) GetInstance(ctx context.Context, a Actor, project, id string) (v 
 	return v, tx.Commit(ctx)
 }
 
-// Reconcile only observes a known UID. It never reserves capacity or asks a worker to create.
+// Reconcile never reserves capacity or asks a worker to create. An unknown UID
+// is eligible only for a blocked uncertain CREATE with its reservation held.
 func (s Store) Reconcile(ctx context.Context, a Actor, project, id, key string) (op Operation, err error) {
 	if !UUID.MatchString(project) || !UUID.MatchString(id) || !keyPattern.MatchString(key) {
 		return op, ErrInvalid
@@ -81,15 +82,21 @@ func (s Store) Reconcile(ctx context.Context, a Actor, project, id, key string) 
 	}
 	var tenant string
 	var cluster, uid *string
-	var active bool
-	err = tx.QueryRow(ctx, `SELECT i.tenant_id,p.cluster_id,p.remote_uid,EXISTS(SELECT FROM dbaas.operations o WHERE o.instance_id=i.id AND state IN ('pending','provisioning')) FROM dbaas.instances i LEFT JOIN dbaas.placements p ON p.instance_id=i.id AND p.phase<>'retired' WHERE i.id=$1 AND i.project_id=$2`, id, project).Scan(&tenant, &cluster, &uid, &active)
+	var active, uncertain bool
+	err = tx.QueryRow(ctx, `SELECT i.tenant_id,p.cluster_id,p.remote_uid,
+		EXISTS(SELECT FROM dbaas.operations o WHERE o.instance_id=i.id AND state IN ('pending','provisioning')),
+		EXISTS(SELECT FROM dbaas.operations o JOIN dbaas.reservations r ON r.instance_id=o.instance_id
+		       WHERE o.instance_id=i.id AND o.placement_id=p.id AND o.op_type='CREATE' AND o.state='blocked'
+		         AND o.remote_uid IS NULL AND NOT o.no_write AND r.phase='held' AND p.phase='assigned')
+		FROM dbaas.instances i LEFT JOIN dbaas.placements p ON p.instance_id=i.id AND p.phase<>'retired'
+		WHERE i.id=$1 AND i.project_id=$2`, id, project).Scan(&tenant, &cluster, &uid, &active, &uncertain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Operation{}, ErrNotFound
 	}
 	if err != nil {
 		return Operation{}, err
 	}
-	if active || cluster == nil || uid == nil || *uid == "" {
+	if active || cluster == nil || ((uid == nil || *uid == "") && !uncertain) {
 		return Operation{}, ErrConflict
 	}
 	hash := sha256.Sum256([]byte(id))

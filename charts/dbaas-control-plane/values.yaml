@@ -9,6 +9,7 @@ api:
   audience: ""
   oidcCASecret: ""
 worker:
+  enabled: true # default retains the legacy worker until an explicit cutover
   dbSecret: "" # dsn required; optionally include ca.crt in this same Secret
   clusterId: ""
   namespaces: []

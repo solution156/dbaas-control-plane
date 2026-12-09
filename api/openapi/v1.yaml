@@ -441,7 +441,12 @@ paths:
       - $ref: '#/components/parameters/InstanceID'
     post:
       operationId: reconcileInstance
-      description: Observe the known placement UID without recreating an absent object. No request body.
+      description: >-
+        Observe the placement without creating an absent object. If the UID is
+        unknown, only an uncertain blocked CREATE with its reservation held may
+        be inspected. A missing or mismatched object stays blocked and retains
+        its reservation; an exact existing object may be adopted by GET only.
+        No request body.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}}
       responses:
